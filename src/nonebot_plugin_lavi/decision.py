@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .protocol import Decision, Selector, DecisionContext, count_operators
+from .selector import selectable_algorithm_names
 
 DEFAULT_OPTIONS = ("是", "否")
 
@@ -20,15 +21,19 @@ def parse_invocation(arguments: str) -> ParsedInvocation:
     """Split arguments into an optional algorithm selector and option text.
 
     A single whitespace-separated field is an algorithm selector and leaves
-    the yes/no question empty. Exactly three fields select an algorithm and
-    keep the last two as candidates; an unknown name there is a user error.
-    Every other field count (including zero and four or more) keeps the
-    configured selector and the original option parsing. Whitespace in the
-    returned option text is collapsed; ``parse_options`` only looks at
-    fields, so this is equivalent.
+    the yes/no question empty. Exactly two fields select an algorithm and
+    silently discard the second field when the first is a selectable name;
+    otherwise both fields are candidates. Exactly three fields select an
+    algorithm and keep the last two as candidates; an unknown name there is
+    a user error. Every other field count (including zero and four or more)
+    keeps the configured selector and the original option parsing.
+    Whitespace in the returned option text is collapsed; ``parse_options``
+    only looks at fields, so this is equivalent.
     """
     parts = arguments.split()
     if len(parts) == 1:
+        return ParsedInvocation(algorithm=parts[0], text="")
+    if len(parts) == 2 and parts[0] in selectable_algorithm_names():
         return ParsedInvocation(algorithm=parts[0], text="")
     if len(parts) == 3:
         return ParsedInvocation(
