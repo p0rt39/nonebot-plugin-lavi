@@ -222,7 +222,7 @@ async def test_two_arguments_keep_configured_selector_and_candidates(
     store = _store(tmp_path)
 
     reply = await command.handle_lavi(
-        "trial 咖啡",
+        "红茶 咖啡",
         history=store,
         selector=_configured_selector(False),
     )
@@ -230,7 +230,33 @@ async def test_two_arguments_keep_configured_selector_and_candidates(
     assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
     record = await store.get(_RECORD_ID)
     assert record is not None
-    assert record.options == ("trial", "咖啡")
+    assert record.options == ("红茶", "咖啡")
+
+
+async def test_two_arguments_with_known_algorithm_drop_the_second(
+    tmp_path, monkeypatch
+) -> None:
+    import nonebot_plugin_lavi.command as command
+    from nonebot_plugin_lavi.decider_algorithms import ALGORITHMS
+
+    context = _context()
+    monkeypatch.setattr(command, "capture_context", lambda: context)
+    _fixed_record_ids(monkeypatch, _RECORD_ID)
+    trial = next(algorithm for algorithm in ALGORITHMS if algorithm.name == "trial")
+    expected = "是" if trial.calculate(context) else "否"
+    store = _store(tmp_path)
+
+    reply = await command.handle_lavi(
+        "trial 咖啡",
+        history=store,
+        selector=_unused_selector,
+    )
+
+    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    record = await store.get(_RECORD_ID)
+    assert record is not None
+    assert record.algorithm == "trial"
+    assert record.options == ("是", "否")
 
 
 async def test_three_arguments_select_algorithm_and_keep_candidates(

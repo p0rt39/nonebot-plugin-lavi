@@ -42,6 +42,16 @@ def available_algorithms(
     return enabled
 
 
+def selectable_algorithm_names(
+    algorithms: Sequence[Algorithm] = ALGORITHMS,
+) -> tuple[str, ...]:
+    """Return ``random`` plus every enabled algorithm's stable name."""
+    return (
+        RANDOM_SELECTION,
+        *(algorithm.name for algorithm in available_algorithms(algorithms)),
+    )
+
+
 def derive_operators(context: DecisionContext) -> tuple[int, ...]:
     """Derive 13 independent 64-bit operators from the decision context."""
     return tuple(

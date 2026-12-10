@@ -104,6 +104,9 @@ def test_repeated_candidates_stay_in_two_option_mode() -> None:
         ("   ", None, "   ", False),
         ("trial", "trial", "", False),
         ("红茶 咖啡", None, "红茶 咖啡", False),
+        ("missing 咖啡", None, "missing 咖啡", False),
+        ("trial 咖啡", "trial", "", False),
+        ("random 咖啡", "random", "", False),
         ("trial 红茶 咖啡", "trial", "红茶 咖啡", True),
         ("红茶 咖啡 加奶 少糖", None, "红茶 咖啡 加奶 少糖", False),
     ],
@@ -129,6 +132,24 @@ def test_single_field_invocation_keeps_yes_no_options() -> None:
     invocation = parse_invocation("trial")
 
     assert parse_options(invocation.text) == ("是", "否")
+
+
+def test_two_field_invocation_with_known_algorithm_drops_second() -> None:
+    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
+
+    invocation = parse_invocation("trial 咖啡")
+
+    assert invocation.algorithm == "trial"
+    assert parse_options(invocation.text) == ("是", "否")
+
+
+def test_two_field_invocation_with_unknown_first_keeps_candidates() -> None:
+    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
+
+    invocation = parse_invocation("missing 咖啡")
+
+    assert invocation.algorithm is None
+    assert parse_options(invocation.text) == ("missing", "咖啡")
 
 
 def test_three_field_invocation_keeps_two_candidates() -> None:
