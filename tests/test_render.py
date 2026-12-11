@@ -187,8 +187,20 @@ def _review_record(*, affirmative_wins: bool = True):
     )
 
 
-def test_review_shows_original_record_replay_and_status() -> None:
-    from nonebot_plugin_lavi.render import render_review
+def test_review_summary_shows_id_result_and_status() -> None:
+    from nonebot_plugin_lavi.render import render_review_summary
+
+    result = render_review_summary(_review_record(), status="复查一致。")
+
+    assert result == (
+        "记录 ID：00000000-0000-4000-8000-000000000001\n"
+        "原结果：第 1 项「红茶」\n"
+        "复查一致。"
+    )
+
+
+def test_review_details_show_metadata_and_replay() -> None:
+    from nonebot_plugin_lavi.render import render_review_details
     from nonebot_plugin_lavi.protocol import Decision
 
     replay = Decision(
@@ -201,14 +213,12 @@ def test_review_shows_original_record_replay_and_status() -> None:
         steps=("主算子：0x00000001", "肯定票：7/13"),
     )
 
-    result = render_review(_review_record(), replay=replay, status="复查一致。")
+    result = render_review_details(_review_record(), replay=replay)
 
     assert result == (
-        "记录 ID：00000000-0000-4000-8000-000000000001\n"
         "决策时间：2024-05-06T07:08:09+00:00\n"
         "原算法：裁判（trial v1）\n"
         "原候选：1「红茶」 / 2「咖啡」\n"
-        "原结果：第 1 项「红茶」\n"
         "原算子数量：13\n"
         "\n"
         "🔮 决断仪式：「裁判」\n"
@@ -217,36 +227,35 @@ def test_review_shows_original_record_replay_and_status() -> None:
         "📊 算子数量：13\n"
         "📜 演算过程：\n"
         "主算子：0x00000001\n"
-        "肯定票：7/13\n"
-        "复查一致。"
+        "肯定票：7/13"
     )
 
 
-def test_review_omits_the_replay_block_when_replay_is_missing() -> None:
-    from nonebot_plugin_lavi.render import render_review
+def test_review_details_omit_the_replay_block_when_missing() -> None:
+    from nonebot_plugin_lavi.render import render_review_details
 
-    result = render_review(
+    result = render_review_details(
         _review_record(affirmative_wins=False),
         replay=None,
-        status="无法复算：原算法版本不可用。",
     )
 
     assert result == (
-        "记录 ID：00000000-0000-4000-8000-000000000001\n"
         "决策时间：2024-05-06T07:08:09+00:00\n"
         "原算法：裁判（trial v1）\n"
         "原候选：1「红茶」 / 2「咖啡」\n"
-        "原结果：第 2 项「咖啡」\n"
-        "原算子数量：13\n"
-        "无法复算：原算法版本不可用。"
+        "原算子数量：13"
     )
+    assert "🔮" not in result
 
 
 def test_review_collapses_dynamic_values_to_one_line() -> None:
     from uuid import UUID
     from datetime import datetime, timezone
 
-    from nonebot_plugin_lavi.render import render_review
+    from nonebot_plugin_lavi.render import (
+        render_review_details,
+        render_review_summary,
+    )
     from nonebot_plugin_lavi.protocol import DecisionRecord, DecisionContext
 
     context = DecisionContext(
@@ -267,16 +276,20 @@ def test_review_collapses_dynamic_values_to_one_line() -> None:
         operator_count=13,
     )
 
-    result = render_review(record, replay=None, status="复查不一致。")
+    summary = render_review_summary(record, status="复查不一致。")
+    details = render_review_details(record, replay=None)
 
-    assert "原算法：裁 判（trial v1）" in result
-    assert "原候选：1「红 茶 咖啡」 / 2「茶 茶」" in result
-    assert "原结果：第 2 项「茶 茶」" in result
+    assert "原结果：第 2 项「茶 茶」" in summary
+    assert "原算法：裁 判（trial v1）" in details
+    assert "原候选：1「红 茶 咖啡」 / 2「茶 茶」" in details
 
 
 def test_review_uses_custom_record_templates() -> None:
     from nonebot_plugin_lavi.config import TextConfig
-    from nonebot_plugin_lavi.render import render_review
+    from nonebot_plugin_lavi.render import (
+        render_review_details,
+        render_review_summary,
+    )
 
     text = TextConfig(
         record_id="ID={record_id}",
@@ -287,19 +300,19 @@ def test_review_uses_custom_record_templates() -> None:
         record_count="数量={operator_count}",
     )
 
-    result = render_review(
+    summary = render_review_summary(
         _review_record(),
-        replay=None,
         status="复查一致。",
         text=text,
     )
+    details = render_review_details(_review_record(), replay=None, text=text)
 
-    assert result == (
-        "ID=00000000-0000-4000-8000-000000000001\n"
+    assert summary == (
+        "ID=00000000-0000-4000-8000-000000000001\n结果=第 1 项「红茶」\n复查一致。"
+    )
+    assert details == (
         "时间=2024-05-06T07:08:09+00:00\n"
         "算法=裁判（trial v1）\n"
         "候选=1「红茶」 / 2「咖啡」\n"
-        "结果=第 1 项「红茶」\n"
-        "数量=13\n"
-        "复查一致。"
+        "数量=13"
     )

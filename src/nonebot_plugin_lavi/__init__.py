@@ -5,10 +5,11 @@ from pathlib import Path
 from nonebot import logger, require, on_command, get_plugin_config
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
+from nonebot.matcher import Matcher
 from nonebot.adapters import Bot, Event, Message
 
 from .config import Config
-from .command import handle_lavi, handle_review
+from .command import DecisionReply, handle_lavi, handle_review
 from .forward import send_forward_if_supported
 from .storage import HistoryStore
 from .selector import build_selector
@@ -54,6 +55,28 @@ lavi = on_command("lavi", priority=10, block=True)
 lavi_review = on_command("lavi-review", priority=10, block=True)
 
 
+async def _send_reply(
+    matcher: type[Matcher],
+    bot: Bot,
+    event: Event,
+    reply: DecisionReply,
+) -> None:
+    await matcher.send(reply.summary)
+    if not reply.details:
+        return
+    try:
+        forwarded = await send_forward_if_supported(bot, event, [reply.details])
+    except Exception:
+        logger.exception("LaVI failed to send the detailed forward")
+        forwarded = False
+    if forwarded:
+        return
+    try:
+        await matcher.send(reply.details)
+    except Exception:
+        logger.exception("LaVI failed to send the detailed fallback")
+
+
 @lavi.handle()
 async def _handle_lavi(
     bot: Bot,
@@ -72,29 +95,18 @@ async def _handle_lavi(
         logger.exception("LaVI failed to decide")
         await lavi.finish(plugin_config.text.unavailable)
 
-    await lavi.send(reply.summary)
-    if reply.details:
-        try:
-            forwarded = await send_forward_if_supported(
-                bot,
-                event,
-                [reply.details],
-            )
-        except Exception:
-            logger.exception("LaVI failed to send the detailed forward")
-            forwarded = False
-        if not forwarded:
-            try:
-                await lavi.send(reply.details)
-            except Exception:
-                logger.exception("LaVI failed to send the detailed fallback")
+    await _send_reply(lavi, bot, event, reply)
     await lavi.finish()
 
 
 @lavi_review.handle()
-async def _handle_review(args: Message = CommandArg()) -> None:
+async def _handle_review(
+    bot: Bot,
+    event: Event,
+    args: Message = CommandArg(),
+) -> None:
     try:
-        answer = await handle_review(
+        reply = await handle_review(
             args.extract_plain_text(),
             history=history_store,
             text=plugin_config.text,
@@ -102,4 +114,5 @@ async def _handle_review(args: Message = CommandArg()) -> None:
     except Exception:
         logger.exception("LaVI failed to review")
         await lavi_review.finish(plugin_config.text.unavailable)
-    await lavi_review.finish(answer)
+    await _send_reply(lavi_review, bot, event, reply)
+    await lavi_review.finish()

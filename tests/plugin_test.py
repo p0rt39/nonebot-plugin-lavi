@@ -378,6 +378,7 @@ async def test_decision_record_can_be_reviewed_after_restart(
 
     import nonebot_plugin_lavi as plugin
     import nonebot_plugin_lavi.command as command_module
+    from nonebot_plugin_lavi.forward import build_node
     from nonebot_plugin_lavi.storage import HistoryStore
     from nonebot_plugin_lavi.protocol import DecisionContext
     from nonebot_plugin_lavi.decider_algorithms import trial as trial_module
@@ -434,12 +435,11 @@ async def test_decision_record_can_be_reviewed_after_restart(
         group_id=1234,
     )
     steps = "\n".join(explanation.steps)
-    expected_review = (
-        f"记录 ID：{_FIXED_ID}\n"
+    summary = f"记录 ID：{_FIXED_ID}\n原结果：第 {position} 项「{winner}」\n复查一致。"
+    details = (
         f"决策时间：{context.timestamp.isoformat()}\n"
         "原算法：裁判（trial v1）\n"
         "原候选：1「红茶」 / 2「咖啡」\n"
-        f"原结果：第 {position} 项「{winner}」\n"
         "原算子数量：13\n"
         "\n"
         "🔮 决断仪式：「裁判」\n"
@@ -447,19 +447,26 @@ async def test_decision_record_can_be_reviewed_after_restart(
         "\n"
         "📊 算子数量：13\n"
         "📜 演算过程：\n"
-        f"{steps}\n"
-        "复查一致。"
+        f"{steps}"
     )
 
     async with app.test_matcher(plugin.lavi_review) as ctx:
         adapter = nonebot.get_adapter(OnebotV11Adapter)
-        bot = ctx.create_bot(base=Bot, adapter=adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
         ctx.receive_event(bot, group_event)
         ctx.should_call_send(
             group_event,
-            expected_review,
+            summary,
             result=None,
             bot=bot,
+        )
+        ctx.should_call_api(
+            "send_group_forward_msg",
+            {
+                "group_id": 1234,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
+            result=None,
         )
         ctx.should_finished()
 

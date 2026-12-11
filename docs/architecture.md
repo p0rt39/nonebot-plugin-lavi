@@ -52,10 +52,10 @@ tests/
   `random`，保证插件仍可加载。命令层可在单次调用中按参数临时构建选择器，覆盖该默认值。
 - 注册 `/lavi` 与 `/lavi-review` matcher，并调用 `command.handle_lavi()` /
   `command.handle_review()`；处理函数不持有 `Matcher`。`handle_lavi()` 返回
-  `DecisionReply(summary, details)`：入口先发送只含结果、记录 ID 与必要提示的
-  `summary`；`details` 存在时通过 `forward.py` 发为 OneBot V11 合并转发，非 OneBot V11
-  或发送失败时退回第二条普通消息。`handle_review()` 仍返回单条复查文本。处理函数抛异常
-  时，入口记录日志并回复 `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
+  `DecisionReply(summary, details)`：`handle_review()` 也返回同一结构。入口先发送只含
+  必要内容的 `summary`；`details` 存在时通过 `forward.py` 发为 OneBot V11 合并转发，
+  非 OneBot V11 或发送失败时退回第二条普通消息。处理函数抛异常时，入口记录日志并回复
+  `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
 
 新增命令与生命周期钩子也注册在这里，处理逻辑放同级子模块，避免把业务继续堆进入口文件。
 
@@ -80,7 +80,7 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
                              result: Decision(options, affirmative_wins, algorithm,
                                               version, display_name, operators, steps)
                                         │
-                   render_answer + render_details / render_review
+        render_answer + render_details / review summary + review details
                                         │
                          DecisionReply(summary, details)
                                         │
@@ -147,10 +147,11 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
   `decide("", context=record.context, options=record.options, selector=固定实现, trace=True)`，
   空参数使 `parse_options()` 原样采用历史候选，`trace=True` 让 `explain()` 只调用一次；
   没有 `explain()` 的算法由 `calculate()` 计算一次。
-- `render_review()` 先展示原记录（ID、UTC ISO 时间、`显示名（name vN）`、按原序的两个
-  候选、含第 1/2 项的原结果、原算子数），存在复算时追加 `render_detailed()` 块，末行
-  给出核对状态。`affirmative_wins` 与 `operator_count` 同时相等为 `复查一致。`，否则
-  `复查不一致。`；版本缺失或复算抛错时省略复算块，分别显示版本不可用/复算失败。
+- `render_review_summary()` 生成首条复查回复：记录 ID、含第 1/2 项的原结果与核对状态。
+  `render_review_details()` 生成转发块：UTC ISO 时间、`显示名（name vN）`、按原序的两个
+  候选、原算子数，存在复算时追加 `render_detailed()` 块。`affirmative_wins` 与
+  `operator_count` 同时相等为 `复查一致。`，否则 `复查不一致。`；版本缺失或复算抛错时
+  省略转发块中的复算部分，分别显示版本不可用/复算失败。
 
 ## 内置算法
 

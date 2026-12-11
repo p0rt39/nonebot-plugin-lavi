@@ -17,13 +17,13 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
   不依赖 NoneBot，也不内置占卜算法。
 - `selector.py`：算法注册表校验、可用算法枚举与固定/随机选择策略；不执行算法、不采样熵。
 - `command.py`：`/lavi` 与 `/lavi-review` 处理函数，接收参数、历史存储与默认选择器，按
-  字段数决定是否构建单次算法选择器；`handle_lavi()` 返回 `DecisionReply`（简洁首条与
-  可选详细内容），不得持有 `Matcher` 或 import 插件入口。
+  字段数决定是否构建单次算法选择器；`handle_lavi()` 与 `handle_review()` 都返回
+  `DecisionReply`（简洁首条与可选详细内容），不得持有 `Matcher` 或 import 插件入口。
 - `storage.py`：把最近 N 条 `DecisionRecord` 原子滚动保存到 `data_dir/history.json`；
   跨进程文件锁、整文件校验、写失败不覆盖原件；查询只读当前窗口。
 - `render.py`：把决策答案、参数错误与复查结果渲染为适配器无关的多行展示文本；行模板来自
-  `TextConfig`，`render_answer()` 生成首条内容，`render_details()` 单独生成算子数量与
-  演算步骤转发块；复查依次显示原记录、可选复算块与核对状态；不参与决策，也不采样熵。
+  `TextConfig`，`render_answer()` / `render_review_summary()` 生成首条内容，
+  `render_details()` / `render_review_details()` 单独生成转发块；不参与决策，也不采样熵。
 - `forward.py`：OneBot V11 合并转发工具——构造自定义节点，按群/私聊调用专用 API，并在
   非 OneBot V11 目标上返回未发送；适配器为可选依赖，模块导入不依赖它。
 - `decider_algorithms/`：每个算法一个文件，导出 `ALGORITHM`；`__init__.py` 是显式注册表。
@@ -55,5 +55,6 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
 - `__plugin_meta__` 保持在最外层，`config=Config` 与 `supported_adapters` 与当前支持面一致
   （未绑定具体适配器时用 `None`）。
 - 新增命令用 `on_command`/`on_message` 注册在 `__init__.py`，处理函数放子模块并以返回值或
-  `finish()` 表达结果；不要在子模块里直接持有 `Matcher` 对象。`/lavi` 详细模式先发送
-  `summary`，再尝试把 `details` 发为合并转发；非 OneBot V11 或转发失败时退回普通消息。
+  `finish()` 表达结果；不要在子模块里直接持有 `Matcher` 对象。`/lavi` 详细模式与
+  `/lavi-review` 都先发送 `summary`，再尝试把 `details` 发为合并转发；非 OneBot V11 或
+  转发失败时退回普通消息。
