@@ -14,7 +14,8 @@ src/nonebot_plugin_lavi/
 ├── selector.py              # 算法注册表校验与选择策略
 ├── command.py               # /lavi 与 /lavi-review 处理函数（不持有 Matcher）
 ├── storage.py               # DecisionRecord 的原子滚动持久化
-├── render.py                # 决策答案、详细回复与复查文本渲染
+├── render.py                # 决策答案、详情块与复查文本渲染
+├── forward.py               # OneBot V11 合并转发工具
 └── decider_algorithms/
     ├── __init__.py          # 显式算法注册表
     ├── dayan.py             # 大衍筮法算法
@@ -28,7 +29,8 @@ tests/
 ├── test_config.py           # 文案配置默认值与校验
 ├── test_decision.py         # 二元决策核心契约
 ├── test_decider_algorithms.py
-├── test_render.py           # 回答、详细回复与复查渲染
+├── test_render.py           # 回答、详情块与复查渲染
+├── test_forward.py          # 合并转发节点与 API 分派
 ├── test_selector.py
 ├── test_storage.py          # 滚动存储、文件锁、原子替换与损坏恢复
 └── plugin_test.py           # 插件加载、命令交互与跨会话复查
@@ -49,9 +51,11 @@ tests/
 - 用 `build_selector()` 构建一次算法选择器；配置的算法名无效时记录 WARNING 并回退到
   `random`，保证插件仍可加载。命令层可在单次调用中按参数临时构建选择器，覆盖该默认值。
 - 注册 `/lavi` 与 `/lavi-review` matcher，并调用 `command.handle_lavi()` /
-  `command.handle_review()`；处理函数不持有 `Matcher`，返回的文本已经过渲染层生成。
-  处理函数抛异常时，入口记录日志并回复 `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
-  最终 `finish(answer)` 在异常处理范围之外调用。
+  `command.handle_review()`；处理函数不持有 `Matcher`。`handle_lavi()` 返回
+  `DecisionReply(summary, details)`：`handle_review()` 也返回同一结构。入口先发送只含
+  必要内容的 `summary`；`details` 存在时通过 `forward.py` 发为 OneBot V11 合并转发，
+  非 OneBot V11 或发送失败时退回第二条普通消息。处理函数抛异常时，入口记录日志并回复
+  `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
 
 新增命令与生命周期钩子也注册在这里，处理逻辑放同级子模块，避免把业务继续堆进入口文件。
 
@@ -76,9 +80,11 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
                              result: Decision(options, affirmative_wins, algorithm,
                                               version, display_name, operators, steps)
                                         │
-                          render_answer / render_detailed / render_review
+        render_answer + render_details / review summary + review details
                                         │
-                                   multi-line reply
+                         DecisionReply(summary, details)
+                                        │
+                     summary first; details as merged forward
 ```
 
 - `capture_context()` 只采样一次 UTC 时间、进程 `pid` 与三个独立的 64 位 `nonce`，
@@ -110,13 +116,13 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
 - `Decision.display_name` 来自 `Algorithm.label`：优先使用 `Algorithm.display_name`，
   未设置时回退到稳定的 `name`。详细模式渲染该显示名；`Decision.algorithm` 仍保留稳定
   ID，便于日志与后续持久化。
-- 命令层用 `render.render_answer()` 生成首行与结果行，简洁模式也显示算法名；
-  `detailed` 开启时改用 `render.render_detailed()`，空一行后追加算子数行与步骤。
-  这些行的模板来自 `TextConfig`（`LAVI__TEXT__...`），必填占位符分别是 `{decider}`、
-  `{answer}`、`{operator_count}`、`{requested}` 与 `{available}`；动态值先折叠为单行
-  再代入。`steps_header` 为空字符串时不输出步骤标题。两种回复都只用纯文本换行与常见
-  标点/emoji，不做边框、对齐或字体宽度计算，避免不同适配器的渲染差异。渲染只影响展示，
-  不改变 `decision.decide()` 返回的答案与元数据，也不参与随机性。
+- 命令层用 `render.render_answer()` 生成首行与结果行，简洁模式也显示算法名；`detailed`
+  开启时另用 `render.render_details()` 生成算子数行与步骤，作为合并转发的节点内容，
+  不再拼进首条回复。这些行的模板来自 `TextConfig`（`LAVI__TEXT__...`），必填占位符
+  分别是 `{decider}`、`{answer}`、`{operator_count}`、`{requested}` 与 `{available}`；
+  动态值先折叠为单行再代入。`steps_header` 为空字符串时不输出步骤标题。首条回复与详情块
+  都只用纯文本换行与常见标点/emoji，不做边框、对齐或字体宽度计算，避免不同适配器的
+  渲染差异。渲染只影响展示，不改变 `decision.decide()` 返回的答案与元数据，也不参与随机性。
 
 ## 决策记录与复查
 
@@ -127,9 +133,10 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
 聊天原文与可再生的 `steps` 一律不写入。`DecisionRecord` 在持久化边界校验 context 五个
 键齐全且 timestamp 带 UTC 零偏移。
 
-- 保存成功后才回复；简洁与详细回复都在末行追加 `TextConfig.record_id`。写入失败或
-  `history_limit=0` 时仍保留答案与 ID，并分别附加“记录未保存”/“历史记录已关闭”提示；
-  存储错误与算法不可用分开处理，前者不触发 `LAVI__TEXT__UNAVAILABLE`。
+- 保存成功后才回复；简洁与详细模式的首条回复都由结果行、`TextConfig.record_id` 与必要
+  提示组成。写入失败或 `history_limit=0` 时仍保留答案与 ID，并分别附加“记录未保存”/
+  “历史记录已关闭”提示；存储错误与算法不可用分开处理，前者不触发
+  `LAVI__TEXT__UNAVAILABLE`。
 - `HistoryStore.append()` 遇到 ID 冲突抛 `DuplicateRecordId`，命令层只重新签发 ID 并重试
   保存，不重新演算。其他读写错误统一为 `HistoryUnavailable`。
 - `/lavi-review <记录ID>` 只接受标准 36 字符、带连字符的 UUIDv4（大小写等价），按 ID
@@ -140,10 +147,11 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
   `decide("", context=record.context, options=record.options, selector=固定实现, trace=True)`，
   空参数使 `parse_options()` 原样采用历史候选，`trace=True` 让 `explain()` 只调用一次；
   没有 `explain()` 的算法由 `calculate()` 计算一次。
-- `render_review()` 先展示原记录（ID、UTC ISO 时间、`显示名（name vN）`、按原序的两个
-  候选、含第 1/2 项的原结果、原算子数），存在复算时追加 `render_detailed()` 块，末行
-  给出核对状态。`affirmative_wins` 与 `operator_count` 同时相等为 `复查一致。`，否则
-  `复查不一致。`；版本缺失或复算抛错时省略复算块，分别显示版本不可用/复算失败。
+- `render_review_summary()` 生成首条复查回复：记录 ID、含第 1/2 项的原结果与核对状态。
+  `render_review_details()` 生成转发块：UTC ISO 时间、`显示名（name vN）`、按原序的两个
+  候选、原算子数，存在复算时追加 `render_detailed()` 块。`affirmative_wins` 与
+  `operator_count` 同时相等为 `复查一致。`，否则 `复查不一致。`；版本缺失或复算抛错时
+  省略转发块中的复算部分，分别显示版本不可用/复算失败。
 
 ## 内置算法
 

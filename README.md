@@ -43,7 +43,7 @@ plugins = ["nonebot_plugin_lavi"]
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `LAVI__ALGORITHM` | `str` | `random` | 默认算法；`random` 为每次决策随机选择，也可填 `dayan`、`geomancy`、`obi-ifa` 或 `trial`。|
-| `LAVI__DETAILED` | `bool` | `false` | 详细模式：在简洁回复后追加算法算子数量与演算过程 |
+| `LAVI__DETAILED` | `bool` | `false` | 详细模式：首条回复保持简洁，算子数量与演算过程另以合并转发发送 |
 | `LAVI__HISTORY_LIMIT` | `int` | `1000` | 全部会话共享的最近决策记录上限；`0` 暂停历史读写并保留已有文件。|
 
 配置的算法名无效时，插件会记录 WARNING 并回退到 `random`。
@@ -141,12 +141,19 @@ LAVI__TEXT__NEGATIVE="不行"
 ✨ 决断结果：「红茶」
 ```
 
-设置 `LAVI__DETAILED=true` 后，回复内容后会追加本次算法派生的 64 位算子数量（不含选择算法本身使用的算子）与演算过程。例如：
+设置 `LAVI__DETAILED=true` 后，首条回复仍只包含决断结果、记录 ID 与必要提示；本次算法派生的 64 位算子数量（不含选择算法本身使用的算子）与演算过程会封装成一条合并转发消息随后发送。OneBot V11 下使用 `send_group_forward_msg` / `send_private_forward_msg`；其他适配器或转发不可用时，详情改用第二条普通消息发送，首条回复不受影响。
+
+首条回复示例：
 
 ```text
 🔮 决断仪式：「大衍」
 ✨ 决断结果：「红茶」
+记录 ID：3f1c2a9e-5f0d-4c1b-9a77-2d6f1e8b4c30
+```
 
+随后发送的合并转发内容示例：
+
+```text
 📊 算子数量：24
 📜 演算过程：
 初爻：去 5+4+8，余 32，32÷4=8（阴）
@@ -181,7 +188,7 @@ LAVI__TEXT__NEGATIVE="不行"
 /lavi-review 3f1c2a9e-5f0d-4c1b-9a77-2d6f1e8b4c30
 ```
 
-复查只读取记录，不采样新的随机数，也不重新选择算法：它按记录中的算法名与版本定位实现，用原始 `DecisionContext`、原候选与原文案重新演算。回复先展示记录 ID、UTC 决策时间、原算法（显示名与稳定标识）、原候选、原结果与原算子数，再展示复算的胜方、算子数与步骤，末行给出核对状态（`复查一致。`、`复查不一致。`、`无法复算：原算法版本不可用。` 或 `复算失败。`）。
+复查只读取记录，不采样新的随机数，也不重新选择算法：它按记录中的算法名与版本定位实现，用原始 `DecisionContext`、原候选与原文案重新演算。首条回复只展示记录 ID、原结果与核对状态（`复查一致。`、`复查不一致。`、`无法复算：原算法版本不可用。` 或 `复算失败。`）；UTC 决策时间、原算法（显示名与稳定标识）、原候选、原算子数量与复算步骤会封装成合并转发随后发送。非 OneBot V11 或转发不可用时，详情改用第二条普通消息发送。
 
 记录只包含复算所需的采样（时间、进程与三个 nonce）、候选、胜方和算法元数据；不保存用户/群/适配器身份，也不保存聊天原文与可再生的演算步骤。ID 必须完整且为标准 36 字符 UUIDv4，插件不提供可枚举的记录列表。
 
@@ -218,6 +225,7 @@ src/nonebot_plugin_lavi/
 ├── command.py               # /lavi 与 /lavi-review 处理函数
 ├── storage.py               # 决策记录的原子滚动持久化
 ├── render.py                # 简洁、详细与复查回复的文本渲染
+├── forward.py               # OneBot V11 合并转发工具
 └── decider_algorithms/
     ├── __init__.py          # 显式算法注册表
     ├── dayan.py             # 大衍筮法算法
@@ -232,6 +240,7 @@ tests/
 ├── test_decision.py         # 决策核心契约
 ├── test_decider_algorithms.py
 ├── test_render.py           # 回答、详细回复与复查渲染
+├── test_forward.py          # 合并转发节点与 API 分派
 ├── test_selector.py
 ├── test_storage.py          # 滚动存储、锁、原子替换与损坏恢复
 └── plugin_test.py           # 插件加载、命令交互与跨会话复查

@@ -169,7 +169,7 @@ async def test_single_unknown_argument_falls_back_to_configured_selector(
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「否」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「否」")
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.options == ("是", "否")
@@ -192,7 +192,9 @@ async def test_single_argument_selects_algorithm(tmp_path, monkeypatch) -> None:
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
 
 
 async def test_random_is_accepted_as_a_single_argument(tmp_path, monkeypatch) -> None:
@@ -208,8 +210,8 @@ async def test_random_is_accepted_as_a_single_argument(tmp_path, monkeypatch) ->
         selector=_unused_selector,
     )
 
-    assert any(f"「{algorithm.label}」" in reply for algorithm in ALGORITHMS)
-    assert reply.endswith(f"记录 ID：{_RECORD_ID}")
+    assert any(f"「{algorithm.label}」" in reply.summary for algorithm in ALGORITHMS)
+    assert reply.summary.endswith(f"记录 ID：{_RECORD_ID}")
 
 
 async def test_two_arguments_keep_configured_selector_and_candidates(
@@ -227,7 +229,7 @@ async def test_two_arguments_keep_configured_selector_and_candidates(
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.options == ("红茶", "咖啡")
@@ -252,7 +254,9 @@ async def test_two_arguments_with_known_algorithm_drop_the_second(
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.algorithm == "trial"
@@ -277,7 +281,9 @@ async def test_three_arguments_select_algorithm_and_keep_candidates(
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
 
 
 async def test_three_arguments_reject_unknown_algorithm(tmp_path, monkeypatch) -> None:
@@ -291,7 +297,7 @@ async def test_three_arguments_reject_unknown_algorithm(tmp_path, monkeypatch) -
         selector=_unused_selector,
     )
 
-    assert reply == (
+    assert reply.summary == (
         "⚠️ 未知算法：「missing」\n"
         "可用算法：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
         "trial（裁判）；random（随机）"
@@ -313,10 +319,12 @@ async def test_four_or_more_arguments_keep_configured_behavior(
         selector=_configured_selector(True),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「是」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「是」")
 
 
-async def test_detailed_reply_ends_with_the_record_id(tmp_path, monkeypatch) -> None:
+async def test_detailed_reply_keeps_details_out_of_the_summary(
+    tmp_path, monkeypatch
+) -> None:
     import nonebot_plugin_lavi.command as command
 
     monkeypatch.setattr(command, "capture_context", lambda: _context())
@@ -329,9 +337,13 @@ async def test_detailed_reply_ends_with_the_record_id(tmp_path, monkeypatch) -> 
         detailed=True,
     )
 
-    assert "📊 算子数量：13" in reply
-    assert "📜 演算过程：" in reply
-    assert reply.endswith(f"记录 ID：{_RECORD_ID}")
+    assert reply.summary.startswith("🔮 决断仪式：「裁判」")
+    assert reply.summary.endswith(f"记录 ID：{_RECORD_ID}")
+    assert "📊 算子数量" not in reply.summary
+    assert "📜 演算过程" not in reply.summary
+    assert reply.details is not None
+    assert "📊 算子数量：13" in reply.details
+    assert "📜 演算过程：" in reply.details
 
 
 async def test_custom_text_and_reply_words_are_used(tmp_path, monkeypatch) -> None:
@@ -355,7 +367,7 @@ async def test_custom_text_and_reply_words_are_used(tmp_path, monkeypatch) -> No
         text=text,
     )
 
-    assert reply == f"🎴 神谕：「配置」\n🎯 结果：「行」\n记录：{_RECORD_ID}"
+    assert reply.summary == f"🎴 神谕：「配置」\n🎯 结果：「行」\n记录：{_RECORD_ID}"
 
 
 async def test_custom_unknown_algorithm_text_is_used(tmp_path, monkeypatch) -> None:
@@ -375,7 +387,7 @@ async def test_custom_unknown_algorithm_text_is_used(tmp_path, monkeypatch) -> N
         text=text,
     )
 
-    assert reply == (
+    assert reply.summary == (
         "❌ 没有「missing」\n"
         "可选：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
         "trial（裁判）；random（随机）"
@@ -398,7 +410,7 @@ async def test_history_limit_zero_keeps_the_answer_and_warns(
     )
 
     assert (
-        reply
+        reply.summary
         == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「红茶」")
         + "\n历史记录已关闭，本次决策无法复查。"
     )
@@ -431,17 +443,15 @@ async def test_write_failure_keeps_the_answer_and_warns(
         selector=_configured_selector(True),
     )
 
-    assert reply == (
+    assert reply.summary == (
         "🔮 决断仪式：「配置」\n"
         "✨ 决断结果：「红茶」\n"
         f"记录 ID：{_RECORD_ID}\n"
         "记录未保存，本次决策无法复查。"
     )
     assert path.read_bytes() == before
-    assert (
-        await command.handle_review(str(_RECORD_ID), history=store)
-        == "历史记录暂时不可用，请稍后再试。"
-    )
+    history_reply = await command.handle_review(str(_RECORD_ID), history=store)
+    assert history_reply.summary == "历史记录暂时不可用，请稍后再试。"
 
 
 async def test_replace_failure_keeps_the_answer_and_warns(
@@ -468,7 +478,7 @@ async def test_replace_failure_keeps_the_answer_and_warns(
         selector=_configured_selector(True),
     )
 
-    assert reply == (
+    assert reply.summary == (
         "🔮 决断仪式：「配置」\n"
         "✨ 决断结果：「红茶」\n"
         f"记录 ID：{_RECORD_ID}\n"
@@ -495,7 +505,7 @@ async def test_duplicate_record_id_is_reissued_without_recomputing(
         selector=lambda _context: algorithm,
     )
 
-    assert reply == _reply(
+    assert reply.summary == _reply(
         "🔮 决断仪式：「配置」\n✨ 决断结果：「红茶」",
         record_id=_SECOND_ID,
     )
@@ -523,7 +533,7 @@ async def test_review_rejects_malformed_identifiers(tmp_path, arguments) -> None
 
     reply = await command.handle_review(arguments, history=_store(tmp_path))
 
-    assert reply == "用法：/lavi-review <记录ID>"
+    assert reply.summary == "用法：/lavi-review <记录ID>"
 
 
 async def test_review_reports_a_missing_record(tmp_path) -> None:
@@ -531,10 +541,9 @@ async def test_review_reports_a_missing_record(tmp_path) -> None:
 
     store = _store(tmp_path)
 
-    assert (
-        await command.handle_review(str(_RECORD_ID), history=store)
-        == "记录不存在或已滚动移除。"
-    )
+    reply = await command.handle_review(str(_RECORD_ID), history=store)
+    assert reply.summary == "记录不存在或已滚动移除。"
+    assert reply.details is None
 
 
 async def test_review_reports_disabled_history(tmp_path) -> None:
@@ -542,10 +551,9 @@ async def test_review_reports_disabled_history(tmp_path) -> None:
 
     store = _store(tmp_path, limit=0)
 
-    assert (
-        await command.handle_review(str(_RECORD_ID), history=store)
-        == "历史记录已关闭。"
-    )
+    reply = await command.handle_review(str(_RECORD_ID), history=store)
+    assert reply.summary == "历史记录已关闭。"
+    assert reply.details is None
 
 
 async def test_review_accepts_an_uppercase_identifier(tmp_path, monkeypatch) -> None:
@@ -557,8 +565,10 @@ async def test_review_accepts_an_uppercase_identifier(tmp_path, monkeypatch) -> 
 
     reply = await command.handle_review(str(_RECORD_ID).upper(), history=store)
 
-    assert f"记录 ID：{_RECORD_ID}" in reply
-    assert reply.endswith("复查一致。")
+    assert f"记录 ID：{_RECORD_ID}" in reply.summary
+    assert reply.summary.endswith("复查一致。")
+    assert reply.details is not None
+    assert f"决策时间：{_TIMESTAMP.isoformat()}" in reply.details
 
 
 async def test_review_replays_without_new_sampling_or_reselection(
@@ -575,14 +585,15 @@ async def test_review_replays_without_new_sampling_or_reselection(
 
     reply = await command.handle_review(str(_RECORD_ID), history=store)
 
-    assert f"记录 ID：{_RECORD_ID}" in reply
-    assert f"决策时间：{_TIMESTAMP.isoformat()}" in reply
-    assert "原算法：裁判（trial v1）" in reply
-    assert "原候选：1「红茶」 / 2「咖啡」" in reply
-    assert "原算子数量：13" in reply
-    assert "📊 算子数量：13" in reply
-    assert "📜 演算过程：" in reply
-    assert reply.endswith("复查一致。")
+    assert f"记录 ID：{_RECORD_ID}" in reply.summary
+    assert "复查一致。" in reply.summary
+    assert reply.details is not None
+    assert f"决策时间：{_TIMESTAMP.isoformat()}" in reply.details
+    assert "原算法：裁判（trial v1）" in reply.details
+    assert "原候选：1「红茶」 / 2「咖啡」" in reply.details
+    assert "原算子数量：13" in reply.details
+    assert "📊 算子数量：13" in reply.details
+    assert "📜 演算过程：" in reply.details
     assert (tmp_path / "history.json").read_bytes() == before
 
 
@@ -599,9 +610,9 @@ async def test_review_detects_a_flipped_winner_with_identical_options(
     reply = await command.handle_review(str(_RECORD_ID), history=store)
 
     position = 1 if flipped.affirmative_wins else 2
-    assert f"原结果：第 {position} 项「茶」" in reply
-    assert "复查不一致。" in reply
-    assert reply.endswith("复查不一致。")
+    assert f"原结果：第 {position} 项「茶」" in reply.summary
+    assert "复查不一致。" in reply.summary
+    assert reply.summary.endswith("复查不一致。")
 
 
 async def test_review_detects_an_operator_count_difference(tmp_path) -> None:
@@ -614,8 +625,9 @@ async def test_review_detects_an_operator_count_difference(tmp_path) -> None:
 
     reply = await command.handle_review(str(_RECORD_ID), history=store)
 
-    assert f"原算子数量：{modified.operator_count}" in reply
-    assert "复查不一致。" in reply
+    assert reply.details is not None
+    assert f"原算子数量：{modified.operator_count}" in reply.details
+    assert "复查不一致。" in reply.summary
 
 
 async def test_review_shows_the_original_when_the_version_is_gone(
@@ -631,10 +643,11 @@ async def test_review_shows_the_original_when_the_version_is_gone(
     reply = await command.handle_review(str(_RECORD_ID), history=store)
 
     position = 1 if stale.affirmative_wins else 2
-    assert "原算法：裁判（trial v99）" in reply
-    assert f"原结果：第 {position} 项「{stale.options[position - 1]}」" in reply
-    assert reply.endswith("无法复算：原算法版本不可用。")
-    assert "演算过程" not in reply
+    assert reply.details is not None
+    assert "原算法：裁判（trial v99）" in reply.details
+    assert f"原结果：第 {position} 项「{stale.options[position - 1]}」" in reply.summary
+    assert reply.summary.endswith("无法复算：原算法版本不可用。")
+    assert "演算过程" not in reply.details
 
 
 async def test_review_shows_the_original_when_replay_raises(
@@ -660,10 +673,13 @@ async def test_review_shows_the_original_when_replay_raises(
     reply = await command.handle_review(str(_RECORD_ID), history=store)
 
     position = 1 if record.affirmative_wins else 2
-    assert "原算法：探测（probe v1）" in reply
-    assert f"原结果：第 {position} 项「{record.options[position - 1]}」" in reply
-    assert reply.endswith("复算失败。")
-    assert "🔮" not in reply
+    assert reply.details is not None
+    assert "原算法：探测（probe v1）" in reply.details
+    result = f"原结果：第 {position} 项「{record.options[position - 1]}」"
+    assert result in reply.summary
+    assert reply.summary.endswith("复算失败。")
+    assert "🔮" not in reply.summary
+    assert "🔮" not in reply.details
 
 
 async def test_review_restores_recorded_options_after_text_changes(
@@ -704,9 +720,11 @@ async def test_review_restores_recorded_options_after_text_changes(
     )
 
     position = 1 if decision.affirmative_wins else 2
-    assert "原候选：1「行 吧」 / 2「不 行」" in reply
-    assert f"原结果：第 {position} 项「{decision.options[position - 1]}」" in reply
-    assert reply.endswith("复查一致。")
+    assert reply.details is not None
+    assert "原候选：1「行 吧」 / 2「不 行」" in reply.details
+    result = f"原结果：第 {position} 项「{decision.options[position - 1]}」"
+    assert result in reply.summary
+    assert reply.summary.endswith("复查一致。")
 
 
 async def test_rolling_limit_removes_the_oldest_review(tmp_path) -> None:
@@ -715,21 +733,19 @@ async def test_rolling_limit_removes_the_oldest_review(tmp_path) -> None:
     store = _store(tmp_path, limit=2)
     await store.append(_trial_record(_ID_A))
     await store.append(_trial_record(_ID_B))
-    assert (await command.handle_review(str(_ID_A), history=store)).endswith(
+    assert (await command.handle_review(str(_ID_A), history=store)).summary.endswith(
         "复查一致。"
     )
 
     reopened = _store(tmp_path, limit=2)
     await reopened.append(_trial_record(_ID_C))
 
-    assert (
-        await command.handle_review(str(_ID_A), history=reopened)
-        == "记录不存在或已滚动移除。"
-    )
-    assert (await command.handle_review(str(_ID_B), history=reopened)).endswith(
+    missing = await command.handle_review(str(_ID_A), history=reopened)
+    assert missing.summary == "记录不存在或已滚动移除。"
+    assert (await command.handle_review(str(_ID_B), history=reopened)).summary.endswith(
         "复查一致。"
     )
-    assert (await command.handle_review(str(_ID_C), history=reopened)).endswith(
+    assert (await command.handle_review(str(_ID_C), history=reopened)).summary.endswith(
         "复查一致。"
     )
 
@@ -746,7 +762,7 @@ async def test_lavi_review_arguments_are_two_candidates(tmp_path, monkeypatch) -
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
 
 
 async def test_history_file_keeps_a_stable_json_shape(tmp_path) -> None:

@@ -2,12 +2,14 @@
 
 import logging
 from uuid import UUID, uuid4
+from dataclasses import dataclass
 
 from .config import TextConfig
 from .render import (
     render_answer,
-    render_review,
-    render_detailed,
+    render_details,
+    render_review_details,
+    render_review_summary,
     render_unknown_algorithm,
 )
 from .storage import HistoryStore, DuplicateRecordId, HistoryUnavailable
@@ -24,6 +26,14 @@ from .selector import UnknownAlgorithmError, build_selector, available_algorithm
 from .decider_algorithms import ALGORITHMS
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionReply:
+    """A concise first message plus optional detail text for a forward."""
+
+    summary: str
+    details: str | None = None
 
 
 def _available_choices() -> tuple[str, ...]:
@@ -56,7 +66,7 @@ async def handle_lavi(
     selector: Selector,
     detailed: bool = False,
     text: TextConfig | None = None,
-) -> str:
+) -> DecisionReply:
     """Resolve an optional per-command algorithm, decide, and persist the result."""
     text = text or TextConfig()
     request = parse_invocation(arguments)
@@ -65,10 +75,12 @@ async def handle_lavi(
             selector = build_selector(name=request.algorithm)
         except UnknownAlgorithmError:
             if request.require_algorithm:
-                return render_unknown_algorithm(
-                    request.algorithm,
-                    available=_available_choices(),
-                    text=text,
+                return DecisionReply(
+                    summary=render_unknown_algorithm(
+                        request.algorithm,
+                        available=_available_choices(),
+                        text=text,
+                    )
                 )
 
     context = capture_context()
@@ -95,24 +107,26 @@ async def handle_lavi(
                 notice = text.history_write_failed
             break
 
-    if detailed:
-        reply = render_detailed(
+    lines = [
+        render_answer(
             decision.answer,
             decider=decision.display_name,
+            text=text,
+        ),
+        text.record_id.format(record_id=str(record.record_id)),
+    ]
+    if notice is not None:
+        lines.append(notice)
+    details = (
+        render_details(
             operator_count=decision.operator_count,
             steps=decision.steps,
             text=text,
         )
-    else:
-        reply = render_answer(
-            decision.answer,
-            decider=decision.display_name,
-            text=text,
-        )
-    lines = [reply, text.record_id.format(record_id=str(record.record_id))]
-    if notice is not None:
-        lines.append(notice)
-    return "\n".join(lines)
+        if detailed
+        else None
+    )
+    return DecisionReply(summary="\n".join(lines), details=details)
 
 
 def _parse_record_id(arguments: str) -> UUID | None:
@@ -135,30 +149,43 @@ def _find_algorithm(name: str, version: int) -> Algorithm | None:
     return None
 
 
+def _review_reply(
+    record: DecisionRecord,
+    *,
+    replay: Decision | None,
+    status: str,
+    text: TextConfig,
+) -> DecisionReply:
+    return DecisionReply(
+        summary=render_review_summary(record, status=status, text=text),
+        details=render_review_details(record, replay=replay, text=text),
+    )
+
+
 async def handle_review(
     arguments: str,
     *,
     history: HistoryStore,
     text: TextConfig | None = None,
-) -> str:
+) -> DecisionReply:
     """Look up one record by full ID and replay it without sampling again."""
     text = text or TextConfig()
     record_id = _parse_record_id(arguments)
     if record_id is None:
-        return text.review_usage
+        return DecisionReply(summary=text.review_usage)
     if history.limit <= 0:
-        return text.history_disabled
+        return DecisionReply(summary=text.history_disabled)
     try:
         record = await history.get(record_id)
     except HistoryUnavailable:
         logger.warning("LaVI could not read the decision history")
-        return text.history_unavailable
+        return DecisionReply(summary=text.history_unavailable)
     if record is None:
-        return text.record_missing
+        return DecisionReply(summary=text.record_missing)
 
     algorithm = _find_algorithm(record.algorithm, record.algorithm_version)
     if algorithm is None:
-        return render_review(
+        return _review_reply(
             record,
             replay=None,
             status=text.review_version_unavailable,
@@ -178,7 +205,7 @@ async def handle_review(
             record.algorithm,
             record.algorithm_version,
         )
-        return render_review(
+        return _review_reply(
             record,
             replay=None,
             status=text.review_failed,
@@ -189,7 +216,7 @@ async def handle_review(
         replay.affirmative_wins == record.affirmative_wins
         and replay.operator_count == record.operator_count
     )
-    return render_review(
+    return _review_reply(
         record,
         replay=replay,
         status=text.review_match if matched else text.review_mismatch,
