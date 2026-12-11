@@ -24,8 +24,9 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
 - `render.py`：把决策答案、参数错误与复查结果渲染为适配器无关的多行展示文本；行模板来自
   `TextConfig`，`render_answer()` / `render_review_summary()` 生成首条内容，
   `render_details()` / `render_review_details()` 单独生成转发块；不参与决策，也不采样熵。
-- `forward.py`：OneBot V11 合并转发工具——构造自定义节点，按群/私聊调用专用 API，并在
-  非 OneBot V11 目标上返回未发送；适配器为可选依赖，模块导入不依赖它。
+- `forward.py`：OneBot V11 合并转发工具——构造自定义节点，按群/私聊调用专用 API；仅在
+  OneBot V11 目标上发送，其他适配器返回未发送并由调用方改发普通消息。适配器为可选依赖，
+  模块导入不依赖它。
 - `decider_algorithms/`：每个算法一个文件，导出 `ALGORITHM`；`__init__.py` 是显式注册表。
   算法必须同步、纯函数化，只读 `DecisionContext`，不得访问 NoneBot、网络、文件或全局
   `random`。算法可提供 `explain(context)` 返回 `Explanation(answer, steps)`，并挂到

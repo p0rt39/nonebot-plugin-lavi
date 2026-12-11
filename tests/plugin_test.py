@@ -1,3 +1,7 @@
+import os
+import sys
+import textwrap
+import subprocess
 from uuid import UUID
 from typing import TYPE_CHECKING
 
@@ -89,6 +93,69 @@ async def test_plugin_loads(app: App):
     assert __plugin_meta__.name == "LaVI"
     assert __plugin_meta__.type == "application"
     assert "/lavi-review" in __plugin_meta__.usage
+
+
+def test_plugin_loads_without_onebot_adapter() -> None:
+    """The OneBot extra must remain optional at import and runtime."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent(
+        """
+        import asyncio
+        import json
+        import os
+        import sys
+        import tempfile
+
+        class BlockOneBot:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "nonebot.adapters.onebot" or fullname.startswith(
+                    "nonebot.adapters.onebot."
+                ):
+                    raise ImportError("nonebot-adapter-onebot is not installed")
+                return None
+
+        sys.meta_path.insert(0, BlockOneBot())
+        os.environ["ENVIRONMENT"] = "test"
+        os.environ["LOCALSTORE_PLUGIN_DATA_DIR"] = json.dumps(
+            {"nonebot_plugin_lavi": tempfile.mkdtemp(prefix="lavi-no-onebot-")}
+        )
+
+        import nonebot
+
+        nonebot.init()
+        plugin = nonebot.load_plugin("nonebot_plugin_lavi")
+        assert plugin is not None
+        assert plugin.metadata is not None
+        assert plugin.metadata.supported_adapters is None
+
+        from nonebot_plugin_lavi.forward import send_forward_if_supported
+
+        assert asyncio.run(
+            send_forward_if_supported(None, None, ["blocked"])
+        ) is False
+        assert not any(
+            name.startswith("nonebot.adapters.onebot") for name in sys.modules
+        )
+        print("ok")
+        """
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(root / "src"), env.get("PYTHONPATH")) if part
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith("ok")
 
 
 async def test_lavi_replies_with_first_candidate(app: App, monkeypatch, tmp_path):
