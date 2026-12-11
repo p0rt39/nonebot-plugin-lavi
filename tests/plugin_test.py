@@ -147,13 +147,14 @@ async def test_lavi_defaults_to_yes_no(app: App, monkeypatch, tmp_path):
         ctx.should_finished()
 
 
-async def test_lavi_detailed_mode_shows_decider_count_and_trace(
+async def test_lavi_detailed_mode_sends_details_as_a_forward(
     app: App, monkeypatch, tmp_path
 ):
     from nonebot.adapters.onebot.v11 import Bot
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
     import nonebot_plugin_lavi as plugin
+    from nonebot_plugin_lavi.forward import build_node
 
     _isolated_history(monkeypatch, plugin, tmp_path)
     _fixed_record_ids(monkeypatch, _FIXED_ID)
@@ -170,25 +171,61 @@ async def test_lavi_detailed_mode_shows_decider_count_and_trace(
         ),
     )
     event = fake_private_message_event_v11(message="/lavi 红茶 咖啡")
+    summary = _reply("🔮 决断仪式：「探测」\n✨ 决断结果：「红茶」")
+    details = "📊 算子数量：3\n📜 演算过程：\n首掷示例\n结论示例"
 
     async with app.test_matcher(plugin.lavi) as ctx:
         adapter = nonebot.get_adapter(OnebotV11Adapter)
-        bot = ctx.create_bot(base=Bot, adapter=adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
         ctx.receive_event(bot, event)
-        ctx.should_call_send(
-            event,
-            _reply(
-                "🔮 决断仪式：「探测」\n"
-                "✨ 决断结果：「红茶」\n"
-                "\n"
-                "📊 算子数量：3\n"
-                "📜 演算过程：\n"
-                "首掷示例\n"
-                "结论示例"
-            ),
+        ctx.should_call_send(event, summary, result=None, bot=bot)
+        ctx.should_call_api(
+            "send_private_forward_msg",
+            {
+                "user_id": event.user_id,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
             result=None,
-            bot=bot,
         )
+        ctx.should_finished()
+
+
+async def test_lavi_detailed_mode_falls_back_when_forward_fails(
+    app: App, monkeypatch, tmp_path
+):
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    import nonebot_plugin_lavi as plugin
+
+    async def fail_forward(*_args: object, **_kwargs: object) -> bool:
+        raise RuntimeError("forward unavailable")
+
+    _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(plugin.plugin_config, "detailed", True)
+    monkeypatch.setattr(plugin, "send_forward_if_supported", fail_forward)
+    monkeypatch.setattr(
+        plugin,
+        "algorithm_selector",
+        lambda _context: _algorithm(
+            name="probe",
+            display_name="探测",
+            result=True,
+            operators=3,
+            steps=("首掷示例", "结论示例"),
+        ),
+    )
+    event = fake_private_message_event_v11(message="/lavi 红茶 咖啡")
+    summary = _reply("🔮 决断仪式：「探测」\n✨ 决断结果：「红茶」")
+    details = "📊 算子数量：3\n📜 演算过程：\n首掷示例\n结论示例"
+
+    async with app.test_matcher(plugin.lavi) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(event, summary, result=None, bot=bot)
+        ctx.should_call_send(event, details, result=None, bot=bot)
         ctx.should_finished()
 
 

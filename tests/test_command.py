@@ -169,7 +169,7 @@ async def test_single_unknown_argument_falls_back_to_configured_selector(
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「否」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「否」")
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.options == ("是", "否")
@@ -192,7 +192,9 @@ async def test_single_argument_selects_algorithm(tmp_path, monkeypatch) -> None:
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
 
 
 async def test_random_is_accepted_as_a_single_argument(tmp_path, monkeypatch) -> None:
@@ -208,8 +210,8 @@ async def test_random_is_accepted_as_a_single_argument(tmp_path, monkeypatch) ->
         selector=_unused_selector,
     )
 
-    assert any(f"「{algorithm.label}」" in reply for algorithm in ALGORITHMS)
-    assert reply.endswith(f"记录 ID：{_RECORD_ID}")
+    assert any(f"「{algorithm.label}」" in reply.summary for algorithm in ALGORITHMS)
+    assert reply.summary.endswith(f"记录 ID：{_RECORD_ID}")
 
 
 async def test_two_arguments_keep_configured_selector_and_candidates(
@@ -227,7 +229,7 @@ async def test_two_arguments_keep_configured_selector_and_candidates(
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.options == ("红茶", "咖啡")
@@ -252,7 +254,9 @@ async def test_two_arguments_with_known_algorithm_drop_the_second(
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
     record = await store.get(_RECORD_ID)
     assert record is not None
     assert record.algorithm == "trial"
@@ -277,7 +281,9 @@ async def test_three_arguments_select_algorithm_and_keep_candidates(
         selector=_unused_selector,
     )
 
-    assert reply == _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」")
+    assert reply.summary == _reply(
+        f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{expected}」"
+    )
 
 
 async def test_three_arguments_reject_unknown_algorithm(tmp_path, monkeypatch) -> None:
@@ -291,7 +297,7 @@ async def test_three_arguments_reject_unknown_algorithm(tmp_path, monkeypatch) -
         selector=_unused_selector,
     )
 
-    assert reply == (
+    assert reply.summary == (
         "⚠️ 未知算法：「missing」\n"
         "可用算法：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
         "trial（裁判）；random（随机）"
@@ -313,10 +319,12 @@ async def test_four_or_more_arguments_keep_configured_behavior(
         selector=_configured_selector(True),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「是」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「是」")
 
 
-async def test_detailed_reply_ends_with_the_record_id(tmp_path, monkeypatch) -> None:
+async def test_detailed_reply_keeps_details_out_of_the_summary(
+    tmp_path, monkeypatch
+) -> None:
     import nonebot_plugin_lavi.command as command
 
     monkeypatch.setattr(command, "capture_context", lambda: _context())
@@ -329,9 +337,13 @@ async def test_detailed_reply_ends_with_the_record_id(tmp_path, monkeypatch) -> 
         detailed=True,
     )
 
-    assert "📊 算子数量：13" in reply
-    assert "📜 演算过程：" in reply
-    assert reply.endswith(f"记录 ID：{_RECORD_ID}")
+    assert reply.summary.startswith("🔮 决断仪式：「裁判」")
+    assert reply.summary.endswith(f"记录 ID：{_RECORD_ID}")
+    assert "📊 算子数量" not in reply.summary
+    assert "📜 演算过程" not in reply.summary
+    assert reply.details is not None
+    assert "📊 算子数量：13" in reply.details
+    assert "📜 演算过程：" in reply.details
 
 
 async def test_custom_text_and_reply_words_are_used(tmp_path, monkeypatch) -> None:
@@ -355,7 +367,7 @@ async def test_custom_text_and_reply_words_are_used(tmp_path, monkeypatch) -> No
         text=text,
     )
 
-    assert reply == f"🎴 神谕：「配置」\n🎯 结果：「行」\n记录：{_RECORD_ID}"
+    assert reply.summary == f"🎴 神谕：「配置」\n🎯 结果：「行」\n记录：{_RECORD_ID}"
 
 
 async def test_custom_unknown_algorithm_text_is_used(tmp_path, monkeypatch) -> None:
@@ -375,7 +387,7 @@ async def test_custom_unknown_algorithm_text_is_used(tmp_path, monkeypatch) -> N
         text=text,
     )
 
-    assert reply == (
+    assert reply.summary == (
         "❌ 没有「missing」\n"
         "可选：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
         "trial（裁判）；random（随机）"
@@ -398,7 +410,7 @@ async def test_history_limit_zero_keeps_the_answer_and_warns(
     )
 
     assert (
-        reply
+        reply.summary
         == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「红茶」")
         + "\n历史记录已关闭，本次决策无法复查。"
     )
@@ -431,7 +443,7 @@ async def test_write_failure_keeps_the_answer_and_warns(
         selector=_configured_selector(True),
     )
 
-    assert reply == (
+    assert reply.summary == (
         "🔮 决断仪式：「配置」\n"
         "✨ 决断结果：「红茶」\n"
         f"记录 ID：{_RECORD_ID}\n"
@@ -468,7 +480,7 @@ async def test_replace_failure_keeps_the_answer_and_warns(
         selector=_configured_selector(True),
     )
 
-    assert reply == (
+    assert reply.summary == (
         "🔮 决断仪式：「配置」\n"
         "✨ 决断结果：「红茶」\n"
         f"记录 ID：{_RECORD_ID}\n"
@@ -495,7 +507,7 @@ async def test_duplicate_record_id_is_reissued_without_recomputing(
         selector=lambda _context: algorithm,
     )
 
-    assert reply == _reply(
+    assert reply.summary == _reply(
         "🔮 决断仪式：「配置」\n✨ 决断结果：「红茶」",
         record_id=_SECOND_ID,
     )
@@ -746,7 +758,7 @@ async def test_lavi_review_arguments_are_two_candidates(tmp_path, monkeypatch) -
         selector=_configured_selector(False),
     )
 
-    assert reply == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「咖啡」")
 
 
 async def test_history_file_keeps_a_stable_json_shape(tmp_path) -> None:

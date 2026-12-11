@@ -5,10 +5,11 @@ from pathlib import Path
 from nonebot import logger, require, on_command, get_plugin_config
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
-from nonebot.adapters import Message
+from nonebot.adapters import Bot, Event, Message
 
 from .config import Config
 from .command import handle_lavi, handle_review
+from .forward import send_forward_if_supported
 from .storage import HistoryStore
 from .selector import build_selector
 
@@ -54,9 +55,13 @@ lavi_review = on_command("lavi-review", priority=10, block=True)
 
 
 @lavi.handle()
-async def _handle_lavi(args: Message = CommandArg()) -> None:
+async def _handle_lavi(
+    bot: Bot,
+    event: Event,
+    args: Message = CommandArg(),
+) -> None:
     try:
-        answer = await handle_lavi(
+        reply = await handle_lavi(
             args.extract_plain_text(),
             history=history_store,
             selector=algorithm_selector,
@@ -66,7 +71,24 @@ async def _handle_lavi(args: Message = CommandArg()) -> None:
     except Exception:
         logger.exception("LaVI failed to decide")
         await lavi.finish(plugin_config.text.unavailable)
-    await lavi.finish(answer)
+
+    await lavi.send(reply.summary)
+    if reply.details:
+        try:
+            forwarded = await send_forward_if_supported(
+                bot,
+                event,
+                [reply.details],
+            )
+        except Exception:
+            logger.exception("LaVI failed to send the detailed forward")
+            forwarded = False
+        if not forwarded:
+            try:
+                await lavi.send(reply.details)
+            except Exception:
+                logger.exception("LaVI failed to send the detailed fallback")
+    await lavi.finish()
 
 
 @lavi_review.handle()

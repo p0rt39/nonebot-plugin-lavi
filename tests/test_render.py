@@ -53,6 +53,24 @@ def test_detailed_reply_separates_concise_and_detail_blocks() -> None:
     assert "演算过程" not in result
 
 
+def test_details_block_excludes_the_concise_answer() -> None:
+    from nonebot_plugin_lavi.render import render_details
+
+    result = render_details(
+        operator_count=24,
+        steps=("初爻：去 5+8+8，余 28，28÷4=7（阳）", "阳爻 3 枚 → 肯定"),
+    )
+
+    assert result == (
+        "📊 算子数量：24\n"
+        "📜 演算过程：\n"
+        "初爻：去 5+8+8，余 28，28÷4=7（阳）\n"
+        "阳爻 3 枚 → 肯定"
+    )
+    assert "决断仪式" not in result
+    assert "决断结果" not in result
+
+
 def test_detailed_reply_lists_calculation_steps_under_a_header() -> None:
     from nonebot_plugin_lavi.render import render_detailed
 

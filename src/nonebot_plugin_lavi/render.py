@@ -43,6 +43,21 @@ def render_answer(
     )
 
 
+def render_details(
+    *,
+    operator_count: int,
+    steps: tuple[str, ...] = (),
+    text: TextConfig = _DEFAULT_TEXT,
+) -> str:
+    """Return the detailed block without the concise answer."""
+    lines = [text.operator_count.format(operator_count=operator_count)]
+    if steps:
+        if text.steps_header:
+            lines.append(text.steps_header)
+        lines.extend(_single_line(step) for step in steps)
+    return "\n".join(lines)
+
+
 def render_detailed(
     answer: str,
     *,
@@ -52,16 +67,16 @@ def render_detailed(
     text: TextConfig = _DEFAULT_TEXT,
 ) -> str:
     """Separate concise text from the operator count and optional steps."""
-    lines = [
-        render_answer(answer, decider=decider, text=text),
-        "",
-        text.operator_count.format(operator_count=operator_count),
-    ]
-    if steps:
-        if text.steps_header:
-            lines.append(text.steps_header)
-        lines.extend(_single_line(step) for step in steps)
-    return "\n".join(lines)
+    return "\n\n".join(
+        (
+            render_answer(answer, decider=decider, text=text),
+            render_details(
+                operator_count=operator_count,
+                steps=steps,
+                text=text,
+            ),
+        )
+    )
 
 
 def render_review(
