@@ -53,9 +53,9 @@ tests/
 - 注册 `/lavi` 与 `/lavi-review` matcher，并调用 `command.handle_lavi()` /
   `command.handle_review()`；处理函数不持有 `Matcher`。`handle_lavi()` 返回
   `DecisionReply(summary, details)`：`handle_review()` 也返回同一结构。入口先发送只含
-  必要内容的 `summary`；`details` 存在时通过 `forward.py` 发为 OneBot V11 合并转发，
-  非 OneBot V11 或发送失败时退回第二条普通消息。处理函数抛异常时，入口记录日志并回复
-  `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
+  必要内容的 `summary`；`details` 存在时仅在 OneBot V11 目标上通过 `forward.py` 发为
+  合并转发，其他适配器或发送失败时退回第二条普通消息。处理函数抛异常时，入口记录日志
+  并回复 `LAVI__TEXT__UNAVAILABLE` 配置的降级文案。
 
 新增命令与生命周期钩子也注册在这里，处理逻辑放同级子模块，避免把业务继续堆进入口文件。
 
@@ -117,8 +117,8 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
   未设置时回退到稳定的 `name`。详细模式渲染该显示名；`Decision.algorithm` 仍保留稳定
   ID，便于日志与后续持久化。
 - 命令层用 `render.render_answer()` 生成首行与结果行，简洁模式也显示算法名；`detailed`
-  开启时另用 `render.render_details()` 生成算子数行与步骤，作为合并转发的节点内容，
-  不再拼进首条回复。这些行的模板来自 `TextConfig`（`LAVI__TEXT__...`），必填占位符
+  开启时另用 `render.render_details()` 生成算子数行与步骤，作为 OneBot V11 合并转发的
+  节点内容，不再拼进首条回复；其他适配器按第二条普通消息发送。这些行的模板来自 `TextConfig`（`LAVI__TEXT__...`），必填占位符
   分别是 `{decider}`、`{answer}`、`{operator_count}`、`{requested}` 与 `{available}`；
   动态值先折叠为单行再代入。`steps_header` 为空字符串时不输出步骤标题。首条回复与详情块
   都只用纯文本换行与常见标点/emoji，不做边框、对齐或字体宽度计算，避免不同适配器的
@@ -148,10 +148,11 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
   空参数使 `parse_options()` 原样采用历史候选，`trace=True` 让 `explain()` 只调用一次；
   没有 `explain()` 的算法由 `calculate()` 计算一次。
 - `render_review_summary()` 生成首条复查回复：记录 ID、含第 1/2 项的原结果与核对状态。
-  `render_review_details()` 生成转发块：UTC ISO 时间、`显示名（name vN）`、按原序的两个
-  候选、原算子数，存在复算时追加 `render_detailed()` 块。`affirmative_wins` 与
+  `render_review_details()` 生成详情块：UTC ISO 时间、`显示名（name vN）`、按原序的两个
+  候选、原算子数，存在复算时追加 `render_detailed()` 块。详情块仅在 OneBot V11 下作为
+  合并转发发送，其他适配器按第二条普通消息发送。`affirmative_wins` 与
   `operator_count` 同时相等为 `复查一致。`，否则 `复查不一致。`；版本缺失或复算抛错时
-  省略转发块中的复算部分，分别显示版本不可用/复算失败。
+  省略详情块中的复算部分，分别显示版本不可用/复算失败。
 
 ## 内置算法
 
@@ -245,5 +246,6 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
 
 ## 待定
 
-适配器支持面与后续持久化字段扩展在功能设计确定后补充到本文与各级 `AGENTS.md`；
+适配器支持面已明确：插件本身支持所有适配器，合并转发增强仅在 OneBot V11 下可用，其他
+适配器退回普通消息。后续持久化字段扩展在功能设计确定后补充到本文与各级 `AGENTS.md`；
 `protocol.py`/`decision.py`/`selector.py`/`storage.py` 的公开契约以源码与对应测试为准。
