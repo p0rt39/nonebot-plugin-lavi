@@ -39,7 +39,8 @@
 
 ### 当前状态
 
-- 当前版本 `0.2.0`；`0.1.0` 已于 2026-11-25 发布到 PyPI，后续版本按语义化版本递增。
+- 当前版本 `0.2.1`；`0.2.0` 已于 2026-12-10 发布到 PyPI，`0.1.0` 于 2026-11-25
+  发布，后续版本按语义化版本递增。
 - 发布统一走 `.github/workflows/release.yml`，由 `v*` 标签触发；本地不执行 `uv publish`。
 - PyPI 发布使用 GitHub Actions OIDC Trusted Publishing，作业运行在 `release` environment。
 - CI 只在 Pull Request 上运行；release workflow 会对被打标签的提交再跑一次测试。
@@ -77,8 +78,8 @@ uv run pytest
 确认 `README.md` 与本文档已反映发布状态，提交并推送 `master` 后打标签：
 
 ```powershell
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.1 -m "v0.2.1"
+git push origin v0.2.1
 ```
 
 workflow 依次执行：校验 tag 与 `pyproject.toml` 版本、运行测试、`uv build`、

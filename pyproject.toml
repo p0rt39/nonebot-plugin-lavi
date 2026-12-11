@@ -1,6 +1,6 @@
 [project]
 name = "nonebot-plugin-lavi"
-version = "0.2.0"
+version = "0.2.1"
 description = "一个面向二元问题的 NoneBot2 决策插件"
 readme = "README.md"
 license = "Apache-2.0"
