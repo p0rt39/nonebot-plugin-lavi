@@ -5,7 +5,7 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
 ## 子系统职责边界
 
 - `__init__.py`：NoneBot 集成——`__plugin_meta__`、scoped config、插件数据目录、`/lavi`
-  与 `/lavi-review` matcher 注册。命令与生命周期钩子只在这里注册，实现留在子模块。
+  与 `/lavireview` matcher 注册。命令与生命周期钩子只在这里注册，实现留在子模块。
 - `config.py`：`Config`、`ScopedConfig`（含 `history_limit`）与 `TextConfig`（dotenv 前缀
   `LAVI__`，文案模板在 `LAVI__TEXT__...`）。模板的必填占位符由 Pydantic 校验。配置默认值
   **必须与 `../../README.md` 配置表保持一致**——修改默认值的同一时间更新 README 表格。
@@ -16,7 +16,7 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
   产出带稳定算法名、版本、显示名、候选与胜方、算法算子数与可选演算步骤的 `Decision`；
   不依赖 NoneBot，也不内置占卜算法。
 - `selector.py`：算法注册表校验、可用算法枚举与固定/随机选择策略；不执行算法、不采样熵。
-- `command.py`：`/lavi` 与 `/lavi-review` 处理函数，接收参数、历史存储与默认选择器，按
+- `command.py`：`/lavi` 与 `/lavireview` 处理函数，接收参数、历史存储与默认选择器，按
   字段数决定是否构建单次算法选择器；`handle_lavi()` 与 `handle_review()` 都返回
   `DecisionReply`（简洁首条与可选详细内容），不得持有 `Matcher` 或 import 插件入口。
 - `storage.py`：把最近 N 条 `DecisionRecord` 原子滚动保存到 `data_dir/history.json`；
@@ -57,5 +57,5 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
   （未绑定具体适配器时用 `None`）。
 - 新增命令用 `on_command`/`on_message` 注册在 `__init__.py`，处理函数放子模块并以返回值或
   `finish()` 表达结果；不要在子模块里直接持有 `Matcher` 对象。`/lavi` 详细模式与
-  `/lavi-review` 都先发送 `summary`，再尝试把 `details` 发为合并转发；非 OneBot V11 或
+  `/lavireview` 都先发送 `summary`，再尝试把 `details` 发为合并转发；非 OneBot V11 或
   转发失败时退回普通消息。

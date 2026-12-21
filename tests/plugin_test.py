@@ -92,7 +92,7 @@ async def test_plugin_loads(app: App):
     assert plugin is not None
     assert __plugin_meta__.name == "LaVI"
     assert __plugin_meta__.type == "application"
-    assert "/lavi-review" in __plugin_meta__.usage
+    assert "/lavireview" in __plugin_meta__.usage
 
 
 def test_plugin_loads_without_onebot_adapter() -> None:
@@ -497,7 +497,7 @@ async def test_decision_record_can_be_reviewed_after_restart(
     monkeypatch.setattr(command_module, "capture_context", reject)
     monkeypatch.setattr(command_module, "uuid4", reject)
     group_event = fake_group_message_event_v11(
-        message=f"/lavi-review {_FIXED_ID}",
+        message=f"/lavireview {_FIXED_ID}",
         user_id=999,
         group_id=1234,
     )

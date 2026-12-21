@@ -26,7 +26,7 @@ __plugin_meta__ = PluginMetadata(
         "/lavi 算法名 — 用指定算法回答“是”或“否”\n"
         "/lavi 候选1 候选2 — 从两个空白分隔的候选中选择一个\n"
         "/lavi 算法名 候选1 候选2 — 用指定算法从两个候选中选择一个\n"
-        "/lavi-review 记录ID — 凭完整记录 ID 复查历史决策"
+        "/lavireview 记录ID — 凭完整记录 ID 复查历史决策"
         "（任意会话的持有者均可）\n"
         "算法名：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
         "trial（裁判）、random（随机）"
@@ -52,7 +52,7 @@ except ValueError as error:
     algorithm_selector = build_selector()
 
 lavi = on_command("lavi", priority=10, block=True)
-lavi_review = on_command("lavi-review", priority=10, block=True)
+lavi_review = on_command("lavireview", priority=10, block=True)
 
 
 async def _send_reply(

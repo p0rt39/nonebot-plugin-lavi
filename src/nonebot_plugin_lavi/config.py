@@ -116,7 +116,7 @@ class TextConfig(BaseModel):
     )
     """Notice appended when the decision could not be persisted."""
 
-    review_usage: str = Field(default="用法：/lavi-review <记录ID>", min_length=1)
+    review_usage: str = Field(default="用法：/lavireview <记录ID>", min_length=1)
     """Reply for a malformed review identifier."""
 
     history_disabled: str = Field(default="历史记录已关闭。", min_length=1)

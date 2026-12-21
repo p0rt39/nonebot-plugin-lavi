@@ -12,7 +12,7 @@ src/nonebot_plugin_lavi/
 ├── protocol.py              # 决策上下文、Algorithm/Explanation/Decision、算子计量与位派生
 ├── decision.py              # 参数解析与选择器→算法编排（产出 Decision，无 NoneBot 依赖）
 ├── selector.py              # 算法注册表校验与选择策略
-├── command.py               # /lavi 与 /lavi-review 处理函数（不持有 Matcher）
+├── command.py               # /lavi 与 /lavireview 处理函数（不持有 Matcher）
 ├── storage.py               # DecisionRecord 的原子滚动持久化
 ├── render.py                # 决策答案、详情块与复查文本渲染
 ├── forward.py               # OneBot V11 合并转发工具
@@ -35,7 +35,7 @@ tests/
 ├── test_storage.py          # 滚动存储、文件锁、原子替换与损坏恢复
 └── plugin_test.py           # 插件加载、命令交互与跨会话复查
 
-当前状态：参数解析、决策核心、算法选择、`/lavi` 命令、滚动历史与 `/lavi-review`
+当前状态：参数解析、决策核心、算法选择、`/lavi` 命令、滚动历史与 `/lavireview`
 复查均已接通。历史与持久化契约见下文“决策记录与复查”和“持久化”。
 
 ## 运行时入口
@@ -50,7 +50,7 @@ tests/
   构造只保存路径与容量，首次读写在 worker 线程中按需访问 `history.json`。
 - 用 `build_selector()` 构建一次算法选择器；配置的算法名无效时记录 WARNING 并回退到
   `random`，保证插件仍可加载。命令层可在单次调用中按参数临时构建选择器，覆盖该默认值。
-- 注册 `/lavi` 与 `/lavi-review` matcher，并调用 `command.handle_lavi()` /
+- 注册 `/lavi` 与 `/lavireview` matcher，并调用 `command.handle_lavi()` /
   `command.handle_review()`；处理函数不持有 `Matcher`。`handle_lavi()` 返回
   `DecisionReply(summary, details)`：`handle_review()` 也返回同一结构。入口先发送只含
   必要内容的 `summary`；`details` 存在时仅在 OneBot V11 目标上通过 `forward.py` 发为
@@ -139,7 +139,7 @@ capture_context() ──> DecisionContext ──selector──> Algorithm
   `LAVI__TEXT__UNAVAILABLE`。
 - `HistoryStore.append()` 遇到 ID 冲突抛 `DuplicateRecordId`，命令层只重新签发 ID 并重试
   保存，不重新演算。其他读写错误统一为 `HistoryUnavailable`。
-- `/lavi-review <记录ID>` 只接受标准 36 字符、带连字符的 UUIDv4（大小写等价），按 ID
+- `/lavireview <记录ID>` 只接受标准 36 字符、带连字符的 UUIDv4（大小写等价），按 ID
   直接查询，不按用户/群/适配器过滤，也不提供列表。历史关闭、记录缺失、文件不可读分别
   使用独立文案。
 - 复查由 `decider_algorithms.ALGORITHMS` 按 `(algorithm, algorithm_version)` 精确定位
