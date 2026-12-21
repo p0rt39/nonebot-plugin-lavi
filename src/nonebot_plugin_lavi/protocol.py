@@ -17,6 +17,15 @@ try:
 except ImportError:  # pragma: no cover - pydantic v1 compatibility
     from pydantic import validator as _field_validator
 
+try:
+    from pydantic import model_validator as _model_validator
+except ImportError:  # pragma: no cover - pydantic v1 compatibility
+    from pydantic import root_validator as _root_validator
+
+    _model_validator = None
+else:
+    _root_validator = None
+
 OPERATOR_COUNT = 13
 OPERATOR_BITS = 64
 
@@ -39,6 +48,65 @@ class DecisionContext(BaseModel):
     nonce3: int = Field(default=0, ge=0, lt=1 << 64)
 
 
+class AlgorithmUse(BaseModel):
+    """Identity of one algorithm chosen for a decider call."""
+
+    name: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    display_name: str = Field(min_length=1)
+
+
+def _unique_algorithm_uses(
+    uses: tuple[AlgorithmUse, ...],
+) -> tuple[AlgorithmUse, ...]:
+    seen: set[tuple[str, int]] = set()
+    unique: list[AlgorithmUse] = []
+    for use in uses:
+        identity = (use.name, use.version)
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(use)
+    return tuple(unique)
+
+
+def _validate_record_algorithms(
+    round_algorithms: tuple[AlgorithmUse, ...] | None,
+    algorithm: str,
+    algorithm_version: int,
+    display_name: str,
+) -> None:
+    if round_algorithms is None:
+        return
+    if len(round_algorithms) < 2:
+        raise ValueError("round_algorithms must contain at least two rounds")
+    if len({(use.name, use.version) for use in round_algorithms}) < 2:
+        raise ValueError("round_algorithms must contain at least two algorithms")
+    first = round_algorithms[0]
+    if (
+        first.name != algorithm
+        or first.version != algorithm_version
+        or first.display_name != display_name
+    ):
+        raise ValueError("primary algorithm fields must match the first round")
+
+
+def _validate_record_winner(
+    options: tuple[str, ...],
+    winner_index: int | None,
+    affirmative_wins: bool,
+) -> None:
+    if winner_index is None:
+        if len(options) != 2:
+            raise ValueError(
+                "winner_index is required when there are more than two options"
+            )
+        return
+    if not 0 <= winner_index < len(options):
+        raise ValueError("winner_index must be within the options range")
+    if affirmative_wins != (winner_index == 0):
+        raise ValueError("affirmative_wins must match winner_index == 0")
+
+
 class DecisionRecord(BaseModel):
     """One completed decision as persisted for later review.
 
@@ -46,16 +114,31 @@ class DecisionRecord(BaseModel):
     its timestamp must be UTC, otherwise a replay would silently derive a
     different result. Event identity, chat text and regenerable steps are
     deliberately excluded.
+
+    ``options`` holds every original candidate in order. New records store the
+    winning zero-based ``winner_index`` alongside ``affirmative_wins`` for
+    backward compatibility; legacy two-option records without ``winner_index``
+    remain readable and expose ``winning_index`` derived from
+    ``affirmative_wins``.
+
+    ``round_algorithms`` is absent for single-algorithm decisions (and legacy
+    records) and stores the per-call algorithm sequence when two or more
+    distinct algorithms were used, so review can replay every round without
+    consulting the current random selection strategy. The scalar
+    ``algorithm``/``algorithm_version``/``display_name`` fields always describe
+    the first round.
     """
 
     record_id: UUID4
     context: DecisionContext
-    options: tuple[str, str]
+    options: tuple[str, ...]
     algorithm: str
     algorithm_version: int = Field(ge=1)
     display_name: str
     affirmative_wins: bool
     operator_count: int = Field(ge=0)
+    winner_index: int | None = None
+    round_algorithms: tuple[AlgorithmUse, ...] | None = None
 
     @_field_validator("context")
     @classmethod
@@ -69,6 +152,82 @@ class DecisionRecord(BaseModel):
         if value.timestamp.utcoffset() != timedelta(0):
             raise ValueError("context timestamp must be timezone-aware UTC")
         return value
+
+    @_field_validator("options")
+    @classmethod
+    def _check_options(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) < 2:
+            raise ValueError("at least two options are required")
+        return value
+
+    if _model_validator is not None:
+
+        @_model_validator(mode="after")
+        def _check_winner_after(self) -> "DecisionRecord":
+            _validate_record_winner(
+                self.options, self.winner_index, self.affirmative_wins
+            )
+            _validate_record_algorithms(
+                self.round_algorithms,
+                self.algorithm,
+                self.algorithm_version,
+                self.display_name,
+            )
+            return self
+
+    else:  # pragma: no cover - pydantic v1 compatibility
+        assert _root_validator is not None
+
+        @_root_validator  # pyright: ignore[reportCallIssue]
+        def _check_winner_fields(  # pyright: ignore[reportUnusedFunction]
+            cls, values: dict[str, object]
+        ) -> dict[str, object]:
+            options = values.get("options")
+            winner_index = values.get("winner_index")
+            affirmative_wins = values.get("affirmative_wins")
+            if (
+                isinstance(options, tuple)
+                and isinstance(winner_index, (int, type(None)))
+                and isinstance(affirmative_wins, bool)
+            ):
+                _validate_record_winner(options, winner_index, affirmative_wins)
+            round_algorithms = values.get("round_algorithms")
+            algorithm = values.get("algorithm")
+            algorithm_version = values.get("algorithm_version")
+            display_name = values.get("display_name")
+            if (
+                isinstance(round_algorithms, tuple)
+                and isinstance(algorithm, str)
+                and isinstance(algorithm_version, int)
+                and isinstance(display_name, str)
+            ):
+                _validate_record_algorithms(
+                    round_algorithms,
+                    algorithm,
+                    algorithm_version,
+                    display_name,
+                )
+            return values
+
+    @property
+    def winning_index(self) -> int:
+        """Return the winning option index, tolerating legacy records."""
+        if self.winner_index is not None:
+            return self.winner_index
+        return 0 if self.affirmative_wins else 1
+
+    @property
+    def used_algorithms(self) -> tuple[AlgorithmUse, ...]:
+        """Return distinct algorithms in first-use order."""
+        if self.round_algorithms is None:
+            return (
+                AlgorithmUse(
+                    name=self.algorithm,
+                    version=self.algorithm_version,
+                    display_name=self.display_name,
+                ),
+            )
+        return _unique_algorithm_uses(self.round_algorithms)
 
 
 Calculator: TypeAlias = Callable[[DecisionContext], bool]
@@ -128,25 +287,64 @@ Selector: TypeAlias = Callable[[DecisionContext], Algorithm]
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """The answer together with the algorithm and operator count behind it.
+    """The answer together with the algorithms and operator count behind it.
 
-    ``options`` keeps the candidates in display order and ``affirmative_wins``
-    records which one the algorithm selected, so two identical candidates stay
-    distinguishable. ``answer`` is the winning text itself.
+    ``options`` keeps every candidate in original display order and
+    ``winner_index`` records which one the decider selected, so identical
+    candidates stay distinguishable. ``answer`` is the winning text itself.
+    ``round_algorithms`` records the algorithm used by each decider call;
+    scalar ``algorithm``/``algorithm_version``/``display_name`` describe the
+    first round for backward compatibility.
     """
 
-    options: tuple[str, str]
-    affirmative_wins: bool
+    options: tuple[str, ...]
+    winner_index: int
     algorithm: str
     algorithm_version: int
     display_name: str
     operator_count: int
     steps: tuple[str, ...] = ()
+    round_algorithms: tuple[AlgorithmUse, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.options) < 2:
+            raise ValueError("at least two options are required")
+        if not 0 <= self.winner_index < len(self.options):
+            raise ValueError("winner_index must be within the options range")
+        if self.round_algorithms:
+            first = self.round_algorithms[0]
+            if (
+                first.name != self.algorithm
+                or first.version != self.algorithm_version
+                or first.display_name != self.display_name
+            ):
+                raise ValueError("primary algorithm fields must match the first round")
 
     @property
     def answer(self) -> str:
         """Return the winning option text."""
-        return self.options[0] if self.affirmative_wins else self.options[1]
+        return self.options[self.winner_index]
+
+    @property
+    def used_algorithms(self) -> tuple[AlgorithmUse, ...]:
+        """Return distinct algorithms in first-use order."""
+        if not self.round_algorithms:
+            return (
+                AlgorithmUse(
+                    name=self.algorithm,
+                    version=self.algorithm_version,
+                    display_name=self.display_name,
+                ),
+            )
+        return _unique_algorithm_uses(self.round_algorithms)
+
+    @property
+    def decider_label(self) -> str:
+        """Return the display header label; count distinct algorithms if >1."""
+        used = self.used_algorithms
+        if len(used) == 1:
+            return used[0].display_name
+        return f"{len(used)} 种算法"
 
 
 @dataclass(slots=True)

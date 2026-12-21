@@ -65,18 +65,6 @@ class TextConfig(BaseModel):
     steps_header: str = "📜 演算过程："
     """Detailed-mode step heading; an empty string hides the heading."""
 
-    unknown_algorithm: str = Field(
-        default="⚠️ 未知算法：「{requested}」",
-        min_length=1,
-    )
-    """Unknown-algorithm line; must contain ``{requested}``."""
-
-    available_algorithms: str = Field(
-        default="可用算法：{available}；random（随机）",
-        min_length=1,
-    )
-    """Available algorithm list line; must contain ``{available}``."""
-
     record_id: str = Field(default="记录 ID：{record_id}", min_length=1)
     """Record identifier line; must contain ``{record_id}``."""
 
@@ -163,24 +151,6 @@ class TextConfig(BaseModel):
             value,
             field="operator_count",
             placeholder="operator_count",
-        )
-
-    @_field_validator("unknown_algorithm")
-    @classmethod
-    def _check_unknown_algorithm(cls, value: str) -> str:
-        return _validate_template(
-            value,
-            field="unknown_algorithm",
-            placeholder="requested",
-        )
-
-    @_field_validator("available_algorithms")
-    @classmethod
-    def _check_available_algorithms(cls, value: str) -> str:
-        return _validate_template(
-            value,
-            field="available_algorithms",
-            placeholder="available",
         )
 
     @_field_validator("record_id")

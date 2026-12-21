@@ -42,8 +42,8 @@ def _parse_history(payload: bytes) -> _HistoryFile:
 def _dump_history(records: list[DecisionRecord]) -> bytes:
     history = _HistoryFile(schema_version=1, records=records)
     if PYDANTIC_V2:
-        return history.model_dump_json().encode()
-    return history.json().encode()
+        return history.model_dump_json(exclude_none=True).encode()
+    return history.json(exclude_none=True).encode()
 
 
 class HistoryStore:

@@ -93,6 +93,7 @@ async def test_plugin_loads(app: App):
     assert __plugin_meta__.name == "LaVI"
     assert __plugin_meta__.type == "application"
     assert "/lavireview" in __plugin_meta__.usage
+    assert "/lavi 候选1 候选2 候选3 ..." in __plugin_meta__.usage
 
 
 def test_plugin_loads_without_onebot_adapter() -> None:
@@ -339,7 +340,7 @@ async def test_lavi_single_argument_selects_algorithm(app: App, monkeypatch, tmp
         ctx.should_finished()
 
 
-async def test_lavi_three_arguments_reject_unknown_algorithm(
+async def test_lavi_three_arguments_with_unknown_first_use_logic_a(
     app: App, monkeypatch, tmp_path
 ):
     from nonebot.adapters.onebot.v11 import Bot
@@ -348,6 +349,12 @@ async def test_lavi_three_arguments_reject_unknown_algorithm(
     import nonebot_plugin_lavi as plugin
 
     _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(
+        plugin,
+        "algorithm_selector",
+        lambda _context: _algorithm(result=True),
+    )
     event = fake_private_message_event_v11(message="/lavi missing 红茶 咖啡")
 
     async with app.test_matcher(plugin.lavi) as ctx:
@@ -356,13 +363,142 @@ async def test_lavi_three_arguments_reject_unknown_algorithm(
         ctx.receive_event(bot, event)
         ctx.should_call_send(
             event,
-            "⚠️ 未知算法：「missing」\n"
-            "可用算法：dayan（大衍）、geomancy（地占）、obi-ifa（宝螺）、"
-            "trial（裁判）；random（随机）",
+            _reply("🔮 决断仪式：「探测」\n✨ 决断结果：「missing」"),
             result=None,
             bot=bot,
         )
         ctx.should_finished()
+
+
+async def test_lavi_multi_candidate_detailed_mode_lists_rounds(
+    app: App, monkeypatch, tmp_path
+):
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    import nonebot_plugin_lavi as plugin
+    from nonebot_plugin_lavi.forward import build_node
+
+    _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(plugin.plugin_config, "detailed", True)
+    monkeypatch.setattr(
+        plugin,
+        "algorithm_selector",
+        lambda _context: _algorithm(
+            name="probe",
+            display_name="探测",
+            result=True,
+            operators=3,
+            steps=("首掷示例", "结论示例"),
+        ),
+    )
+    event = fake_private_message_event_v11(message="/lavi 红茶 咖啡 加奶")
+    summary = _reply("🔮 决断仪式：「探测」\n✨ 决断结果：「红茶」")
+    details = (
+        "📊 算子数量：6\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组\n"
+        "首掷示例\n"
+        "结论示例\n"
+        "第 2 次裁决：「红茶」 vs 「咖啡」→ 「红茶」\n"
+        "首掷示例\n"
+        "结论示例"
+    )
+
+    async with app.test_matcher(plugin.lavi) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(event, summary, result=None, bot=bot)
+        ctx.should_call_api(
+            "send_private_forward_msg",
+            {
+                "user_id": event.user_id,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
+            result=None,
+        )
+        ctx.should_finished()
+
+
+async def test_lavi_random_can_use_different_algorithms_per_round(
+    app: App, monkeypatch, tmp_path
+):
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    import nonebot_plugin_lavi as plugin
+    import nonebot_plugin_lavi.command as command_module
+    from nonebot_plugin_lavi.forward import build_node
+
+    _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(plugin.plugin_config, "detailed", True)
+    alpha = _algorithm(
+        name="alpha",
+        display_name="甲",
+        result=True,
+        operators=2,
+        steps=("alpha step",),
+    )
+    beta = _algorithm(
+        name="beta",
+        display_name="乙",
+        result=False,
+        operators=3,
+        steps=("beta step",),
+    )
+    algorithms = (alpha, beta)
+    calls: list["DecisionContext"] = []
+    selector_names: list[str] = []
+
+    def build_selector(*, name: str):
+        selector_names.append(name)
+
+        def selector(context: "DecisionContext") -> "Algorithm":
+            calls.append(context)
+            return algorithms[len(calls) - 1]
+
+        return selector
+
+    def reject_configured_selector(_context: "DecisionContext") -> "Algorithm":
+        raise AssertionError("configured selector must not be used")
+
+    monkeypatch.setattr(command_module, "build_selector", build_selector)
+    monkeypatch.setattr(
+        plugin,
+        "algorithm_selector",
+        reject_configured_selector,
+    )
+    event = fake_private_message_event_v11(message="/lavi random 红茶 咖啡 加奶")
+    summary = _reply("🔮 决断仪式：「2 种算法」\n✨ 决断结果：「咖啡」")
+    details = (
+        "📊 算子数量：5\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组\n"
+        "alpha step\n"
+        "第 2 次裁决：「红茶」 vs 「咖啡」→ 「咖啡」\n"
+        "beta step"
+    )
+
+    async with app.test_matcher(plugin.lavi) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(event, summary, result=None, bot=bot)
+        ctx.should_call_api(
+            "send_private_forward_msg",
+            {
+                "user_id": event.user_id,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
+            result=None,
+        )
+        ctx.should_finished()
+
+    assert selector_names == ["random"]
+    assert len(calls) == 2
 
 
 async def test_lavi_uses_configured_text(app: App, monkeypatch, tmp_path):
@@ -557,3 +693,125 @@ async def test_decision_record_can_be_reviewed_after_restart(
         ctx.should_finished()
 
     assert _SECOND_ID != _FIXED_ID
+
+
+async def test_multi_option_decision_can_be_reviewed_after_restart(
+    app: App, monkeypatch, tmp_path
+):
+    from datetime import datetime, timezone
+
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    import nonebot_plugin_lavi as plugin
+    import nonebot_plugin_lavi.command as command_module
+    from nonebot_plugin_lavi.forward import build_node
+    from nonebot_plugin_lavi.storage import HistoryStore
+    from nonebot_plugin_lavi.protocol import DecisionContext, derive_seed
+    from nonebot_plugin_lavi.decider_algorithms import trial as trial_module
+
+    def reject(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("review must not sample or reselect")
+
+    context = DecisionContext(
+        timestamp=datetime(2024, 5, 6, 7, 8, 9, 123456, tzinfo=timezone.utc),
+        pid=10,
+        nonce1=1,
+        nonce2=2,
+        nonce3=3,
+    )
+    options = ("红茶", "咖啡", "加奶")
+    first_explanation = trial_module.explain(context)
+    first_group = ("红茶", "咖啡") if first_explanation.answer else ("咖啡", "加奶")
+    second_context = DecisionContext(
+        timestamp=context.timestamp,
+        pid=context.pid,
+        nonce1=derive_seed(context, purpose="decision:call:2:nonce1"),
+        nonce2=derive_seed(context, purpose="decision:call:2:nonce2"),
+        nonce3=derive_seed(context, purpose="decision:call:2:nonce3"),
+    )
+    second_explanation = trial_module.explain(second_context)
+    winner = first_group[0] if second_explanation.answer else first_group[1]
+    winner_index = options.index(winner)
+    position = winner_index + 1
+    first_banner = "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ " + (
+        "前半组" if first_explanation.answer else "后半组"
+    )
+    second_banner = (
+        f"第 2 次裁决：「{first_group[0]}」 vs 「{first_group[1]}」→ 「{winner}」"
+    )
+    store = _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(command_module, "capture_context", lambda: context)
+    monkeypatch.setattr(plugin, "algorithm_selector", reject)
+    private_event = fake_private_message_event_v11(message="/lavi trial 红茶 咖啡 加奶")
+
+    async with app.test_matcher(plugin.lavi) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter)
+        ctx.receive_event(bot, private_event)
+        ctx.should_call_send(
+            private_event,
+            _reply(f"🔮 决断仪式：「裁判」\n✨ 决断结果：「{winner}」"),
+            result=None,
+            bot=bot,
+        )
+        ctx.should_finished()
+
+    record = await store.get(_FIXED_ID)
+    assert record is not None
+    assert record.options == options
+    assert record.winner_index == winner_index
+    assert record.affirmative_wins is (winner_index == 0)
+    assert record.operator_count == 26
+
+    history_path = tmp_path / "history.json"
+    before = history_path.read_bytes()
+    monkeypatch.setattr(
+        plugin,
+        "history_store",
+        HistoryStore(tmp_path, 1000),
+    )
+    monkeypatch.setattr(command_module, "capture_context", reject)
+    monkeypatch.setattr(command_module, "uuid4", reject)
+    group_event = fake_group_message_event_v11(
+        message=f"/lavireview {_FIXED_ID}",
+        user_id=999,
+        group_id=1234,
+    )
+    first_steps = "\n".join(first_explanation.steps)
+    second_steps = "\n".join(second_explanation.steps)
+    summary = f"记录 ID：{_FIXED_ID}\n原结果：第 {position} 项「{winner}」\n复查一致。"
+    details = (
+        f"决策时间：{context.timestamp.isoformat()}\n"
+        "原算法：裁判（trial v1）\n"
+        "原候选：1「红茶」 / 2「咖啡」 / 3「加奶」\n"
+        "原算子数量：26\n"
+        "\n"
+        "🔮 决断仪式：「裁判」\n"
+        f"✨ 决断结果：「{winner}」\n"
+        "\n"
+        "📊 算子数量：26\n"
+        "📜 演算过程：\n"
+        f"{first_banner}\n"
+        f"{first_steps}\n"
+        f"{second_banner}\n"
+        f"{second_steps}"
+    )
+
+    async with app.test_matcher(plugin.lavi_review) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
+        ctx.receive_event(bot, group_event)
+        ctx.should_call_send(group_event, summary, result=None, bot=bot)
+        ctx.should_call_api(
+            "send_group_forward_msg",
+            {
+                "group_id": 1234,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
+            result=None,
+        )
+        ctx.should_finished()
+
+    assert history_path.read_bytes() == before
