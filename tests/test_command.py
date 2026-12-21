@@ -533,7 +533,7 @@ async def test_review_rejects_malformed_identifiers(tmp_path, arguments) -> None
 
     reply = await command.handle_review(arguments, history=_store(tmp_path))
 
-    assert reply.summary == "用法：/lavi-review <记录ID>"
+    assert reply.summary == "用法：/lavireview <记录ID>"
 
 
 async def test_review_reports_a_missing_record(tmp_path) -> None:

@@ -9,7 +9,7 @@
 `nonebot-plugin-lavi` 是一个面向 NoneBot2 的二元决策插件。它提供：
 
 - `/lavi` 命令：回答“是/否”，或从两个空白分隔的候选项中选一个。
-- `/lavi-review <记录ID>` 命令：凭完整记录 ID 复查历史决策，展示原始记录与复算步骤。
+- `/lavireview <记录ID>` 命令：凭完整记录 ID 复查历史决策，展示原始记录与复算步骤。
 - 滚动历史：最近 1000 条决策原子保存到插件数据目录，可配置上限或暂停。
 - 可插拔算法：内置 `dayan`（大衍筮法）、`geomancy`（地占盾盘）、`obi-ifa`（Obi 宝螺 / Ifa 奥杜）与 `trial`（十三裁判）。
 
@@ -71,7 +71,7 @@ plugins = ["nonebot_plugin_lavi"]
 | `LAVI__TEXT__RECORD_COUNT` | `str` | `原算子数量：{operator_count}` | 复查的原算子数行；必须包含 `{operator_count}`。|
 | `LAVI__TEXT__HISTORY_DISABLED_DECISION` | `str` | `历史记录已关闭，本次决策无法复查。` | `LAVI__HISTORY_LIMIT=0` 时附加在决策回复末行。|
 | `LAVI__TEXT__HISTORY_WRITE_FAILED` | `str` | `记录未保存，本次决策无法复查。` | 历史写入失败时附加在决策回复末行。|
-| `LAVI__TEXT__REVIEW_USAGE` | `str` | `用法：/lavi-review <记录ID>` | 记录 ID 格式错误时的回复。|
+| `LAVI__TEXT__REVIEW_USAGE` | `str` | `用法：/lavireview <记录ID>` | 记录 ID 格式错误时的回复。|
 | `LAVI__TEXT__HISTORY_DISABLED` | `str` | `历史记录已关闭。` | 暂停历史时复查的回复。|
 | `LAVI__TEXT__RECORD_MISSING` | `str` | `记录不存在或已滚动移除。` | 记录不在当前窗口时的回复。|
 | `LAVI__TEXT__HISTORY_UNAVAILABLE` | `str` | `历史记录暂时不可用，请稍后再试。` | 历史文件不可读时的回复。|
@@ -115,7 +115,7 @@ LAVI__TEXT__NEGATIVE="不行"
 | `/lavi 算法名` | 无 | 用指定算法给出肯定/否定回复（默认“是/否”） |
 | `/lavi 候选1 候选2` | 无 | 按配置算法从两个候选中选择一个 |
 | `/lavi 算法名 候选1 候选2` | 无 | 用指定算法从两个候选中选择一个 |
-| `/lavi-review <记录ID>` | 无（持有完整 ID 即可，可跨会话） | 展示原决策并用原始采样与算法版本复算 |
+| `/lavireview <记录ID>` | 无（持有完整 ID 即可，可跨会话） | 展示原决策并用原始采样与算法版本复算 |
 
 参数按空白分隔后的字段数解释：
 
@@ -174,7 +174,7 @@ LAVI__TEXT__NEGATIVE="不行"
 
 ### 适配器与合并转发
 
-合并转发**仅在 OneBot V11 适配器下支持**：群聊调用 `send_group_forward_msg`，私聊调用 `send_private_forward_msg`。插件本身不绑定适配器（`supported_adapters=None`）；其他适配器、未安装 OneBot 适配器或转发 API 调用失败时，首条摘要照常发送，详情改为第二条普通消息，不会中断命令。`/lavi-review` 遵循同一规则。
+合并转发**仅在 OneBot V11 适配器下支持**：群聊调用 `send_group_forward_msg`，私聊调用 `send_private_forward_msg`。插件本身不绑定适配器（`supported_adapters=None`）；其他适配器、未安装 OneBot 适配器或转发 API 调用失败时，首条摘要照常发送，详情改为第二条普通消息，不会中断命令。`/lavireview` 遵循同一规则。
 
 ## 决策记录与复查
 
@@ -189,7 +189,7 @@ LAVI__TEXT__NEGATIVE="不行"
 任何持有完整记录 ID 的人都可以在任意会话中复查：
 
 ```text
-/lavi-review 3f1c2a9e-5f0d-4c1b-9a77-2d6f1e8b4c30
+/lavireview 3f1c2a9e-5f0d-4c1b-9a77-2d6f1e8b4c30
 ```
 
 复查只读取记录，不采样新的随机数，也不重新选择算法：它按记录中的算法名与版本定位实现，用原始 `DecisionContext`、原候选与原文案重新演算。首条回复只展示记录 ID、原结果与核对状态（`复查一致。`、`复查不一致。`、`无法复算：原算法版本不可用。` 或 `复算失败。`）；UTC 决策时间、原算法（显示名与稳定标识）、原候选、原算子数量与复算步骤会封装成合并转发随后发送；合并转发仅在 OneBot V11 下支持，其他适配器或转发不可用时详情作为第二条普通消息发送。
@@ -226,7 +226,7 @@ src/nonebot_plugin_lavi/
 ├── protocol.py              # 决策上下文、DecisionRecord、Algorithm/Decision、算子计量与位派生
 ├── decision.py              # 参数解析与 decide() 编排（产出 Decision）
 ├── selector.py              # 算法选择策略与注册表校验
-├── command.py               # /lavi 与 /lavi-review 处理函数
+├── command.py               # /lavi 与 /lavireview 处理函数
 ├── storage.py               # 决策记录的原子滚动持久化
 ├── render.py                # 简洁、详细与复查回复的文本渲染
 ├── forward.py               # OneBot V11 合并转发工具

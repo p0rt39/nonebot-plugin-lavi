@@ -1,4 +1,4 @@
-"""The ``/lavi`` and ``/lavi-review`` handlers, independent of NoneBot matchers."""
+"""The ``/lavi`` and ``/lavireview`` handlers, independent of NoneBot matchers."""
 
 import logging
 from uuid import UUID, uuid4
