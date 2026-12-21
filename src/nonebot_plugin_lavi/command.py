@@ -10,7 +10,6 @@ from .render import (
     render_details,
     render_review_details,
     render_review_summary,
-    render_unknown_algorithm,
 )
 from .storage import HistoryStore, DuplicateRecordId, HistoryUnavailable
 from .decision import decide, parse_invocation
@@ -22,7 +21,7 @@ from .protocol import (
     DecisionContext,
     capture_context,
 )
-from .selector import UnknownAlgorithmError, build_selector, available_algorithms
+from .selector import build_selector
 from .decider_algorithms import ALGORITHMS
 
 logger = logging.getLogger(__name__)
@@ -34,12 +33,6 @@ class DecisionReply:
 
     summary: str
     details: str | None = None
-
-
-def _available_choices() -> tuple[str, ...]:
-    return tuple(
-        f"{algorithm.name}（{algorithm.label}）" for algorithm in available_algorithms()
-    )
 
 
 def _record_for(
@@ -54,8 +47,9 @@ def _record_for(
         algorithm=decision.algorithm,
         algorithm_version=decision.algorithm_version,
         display_name=decision.display_name,
-        affirmative_wins=decision.affirmative_wins,
+        affirmative_wins=decision.winner_index == 0,
         operator_count=decision.operator_count,
+        winner_index=decision.winner_index,
     )
 
 
@@ -69,27 +63,19 @@ async def handle_lavi(
 ) -> DecisionReply:
     """Resolve an optional per-command algorithm, decide, and persist the result."""
     text = text or TextConfig()
-    request = parse_invocation(arguments)
+    request = parse_invocation(
+        arguments,
+        default_options=(text.affirmative, text.negative),
+    )
     if request.algorithm is not None:
-        try:
-            selector = build_selector(name=request.algorithm)
-        except UnknownAlgorithmError:
-            if request.require_algorithm:
-                return DecisionReply(
-                    summary=render_unknown_algorithm(
-                        request.algorithm,
-                        available=_available_choices(),
-                        text=text,
-                    )
-                )
+        selector = build_selector(name=request.algorithm)
 
     context = capture_context()
     decision = decide(
-        request.text,
+        request.options,
         context=context,
         selector=selector,
         trace=detailed,
-        options=(text.affirmative, text.negative),
     )
     record = _record_for(uuid4(), context, decision)
     notice: str | None = None
@@ -193,9 +179,8 @@ async def handle_review(
         )
     try:
         replay = decide(
-            "",
+            record.options,
             context=record.context,
-            options=record.options,
             selector=lambda _context: algorithm,
             trace=True,
         )
@@ -213,7 +198,7 @@ async def handle_review(
         )
 
     matched = (
-        replay.affirmative_wins == record.affirmative_wins
+        replay.winner_index == record.winning_index
         and replay.operator_count == record.operator_count
     )
     return _review_reply(

@@ -1,101 +1,202 @@
 """Parse ``/lavi`` arguments and orchestrate one decision."""
 
 from dataclasses import dataclass
+from collections.abc import Callable
 
-from .protocol import Decision, Selector, DecisionContext, count_operators
+from .protocol import (
+    Decision,
+    Selector,
+    DecisionContext,
+    derive_seed,
+    count_operators,
+)
 from .selector import selectable_algorithm_names
 
 DEFAULT_OPTIONS = ("是", "否")
 
+_Entry = tuple[int, str]
+
 
 @dataclass(frozen=True, slots=True)
 class ParsedInvocation:
-    """One ``/lavi`` invocation split into an optional algorithm selector."""
+    """One ``/lavi`` invocation split into algorithm selector and candidates."""
 
     algorithm: str | None
-    text: str
-    require_algorithm: bool = False
+    options: tuple[str, ...]
 
 
-def parse_invocation(arguments: str) -> ParsedInvocation:
-    """Split arguments into an optional algorithm selector and option text.
-
-    A single whitespace-separated field is an algorithm selector and leaves
-    the yes/no question empty. Exactly two fields select an algorithm and
-    silently discard the second field when the first is a selectable name;
-    otherwise both fields are candidates. Exactly three fields select an
-    algorithm and keep the last two as candidates; an unknown name there is
-    a user error. Every other field count (including zero and four or more)
-    keeps the configured selector and the original option parsing.
-    Whitespace in the returned option text is collapsed; ``parse_options``
-    only looks at fields, so this is equivalent.
-    """
-    parts = arguments.split()
-    if len(parts) == 1:
-        return ParsedInvocation(algorithm=parts[0], text="")
-    if len(parts) == 2 and parts[0] in selectable_algorithm_names():
-        return ParsedInvocation(algorithm=parts[0], text="")
-    if len(parts) == 3:
-        return ParsedInvocation(
-            algorithm=parts[0],
-            text=" ".join(parts[1:]),
-            require_algorithm=True,
-        )
-    return ParsedInvocation(algorithm=None, text=arguments)
-
-
-def parse_options(
+def parse_invocation(
     arguments: str,
     *,
-    options: tuple[str, str] = DEFAULT_OPTIONS,
-) -> tuple[str, str]:
-    """Return the two texts ``decide`` may reply with.
+    default_options: tuple[str, str] = DEFAULT_OPTIONS,
+) -> ParsedInvocation:
+    """Split arguments into an optional algorithm selector and candidates.
 
-    Exactly two whitespace-separated fields are kept verbatim and in order.
-    Any other count is a single yes/no question: the wording is discarded and
-    ``options`` supplies the replies, defaulting to ``"是"``/``"否"``. Quotes
-    are not interpreted, nothing is deduplicated, and case/punctuation are
-    preserved.
+    Fields are separated by whitespace; quotes are not interpreted, duplicates
+    are kept, and case/punctuation are preserved. An empty invocation or one
+    unknown single field keeps ``default_options``. A leading selectable name
+    (including ``random``) picks that algorithm; with at most one remaining
+    field the default yes/no options are used, otherwise every remaining field
+    becomes a candidate. Any other two or more fields are all candidates.
     """
-    parts = arguments.split(maxsplit=2)
-    if len(parts) == 2:
-        return parts[0], parts[1]
-    return options
+    parts = arguments.split()
+    if not parts:
+        return ParsedInvocation(algorithm=None, options=default_options)
+    if parts[0] in selectable_algorithm_names():
+        remaining = parts[1:]
+        if len(remaining) <= 1:
+            return ParsedInvocation(algorithm=parts[0], options=default_options)
+        return ParsedInvocation(algorithm=parts[0], options=tuple(remaining))
+    if len(parts) == 1:
+        return ParsedInvocation(algorithm=None, options=default_options)
+    return ParsedInvocation(algorithm=None, options=tuple(parts))
+
+
+def _derived_context(context: DecisionContext, call_index: int) -> DecisionContext:
+    return DecisionContext(
+        timestamp=context.timestamp,
+        pid=context.pid,
+        nonce1=derive_seed(context, purpose=f"decision:call:{call_index}:nonce1"),
+        nonce2=derive_seed(context, purpose=f"decision:call:{call_index}:nonce2"),
+        nonce3=derive_seed(context, purpose=f"decision:call:{call_index}:nonce3"),
+    )
+
+
+def _group_banner(
+    first_group: tuple[_Entry, ...],
+    second_group: tuple[_Entry, ...],
+) -> Callable[[int, bool], str]:
+    front_text = " / ".join(text for _, text in first_group)
+    back_text = " / ".join(text for _, text in second_group)
+
+    def banner(call_index: int, answer: bool) -> str:
+        chosen = "前半组" if answer else "后半组"
+        return (
+            f"第 {call_index} 次裁决：前半组「{front_text}」 vs "
+            f"后半组「{back_text}」→ {chosen}"
+        )
+
+    return banner
+
+
+def _center_banner(center: str) -> Callable[[int, bool], str]:
+    def banner(call_index: int, answer: bool) -> str:
+        destination = "前半组" if answer else "后半组"
+        return f"第 {call_index} 次裁决：中间项「{center}」归入{destination}"
+
+    return banner
+
+
+def _final_banner(active: tuple[_Entry, ...]) -> Callable[[int, bool], str]:
+    first = active[0][1]
+    second = active[1][1]
+
+    def banner(call_index: int, answer: bool) -> str:
+        winner = first if answer else second
+        return f"第 {call_index} 次裁决：「{first}」 vs 「{second}」→ 「{winner}」"
+
+    return banner
+
+
+def _final_winner_index(active: tuple[_Entry, ...], answer: bool) -> int:
+    first_entry = active[0]
+    second_entry = active[1]
+    return first_entry[0] if answer else second_entry[0]
 
 
 def decide(
-    arguments: str,
+    options: tuple[str, ...],
     *,
     context: DecisionContext,
     selector: Selector,
     trace: bool = False,
-    options: tuple[str, str] = DEFAULT_OPTIONS,
 ) -> Decision:
-    """Select one algorithm, evaluate it once, and return its answer.
+    """Select one algorithm, evaluate it in one or more rounds, and answer.
 
-    ``selector`` and the algorithm both receive ``context`` as-is; nothing is
-    sampled here. ``operator_count`` counts only the 64-bit operators derived
-    by the selected algorithm, not those used to select it. When ``trace`` is
-    true and the algorithm provides ``explain``, the same single evaluation
-    also returns its calculation steps. Errors raised by either callable
-    propagate.
+    ``selector`` is called once with the original ``context`` and the chosen
+    algorithm is reused for every decider call. The first decider call also
+    receives the original context; later calls get a deterministic sub-context
+    derived from it, so the entire decision replays without new sampling.
+    ``operator_count`` sums only the 64-bit operators derived by the algorithm
+    calls, excluding selector work and sub-context derivation. With three or
+    more candidates a logic-A bracket narrows the field to two before the final
+    two-way choice; with exactly two candidates a single decider call suffices.
+    Errors raised by the selector or algorithm propagate unchanged.
     """
-    affirmative, negative = parse_options(arguments, options=options)
+    if len(options) < 2:
+        raise ValueError("at least two options are required")
+
     algorithm = selector(context)
-    with count_operators() as tally:
-        if trace and algorithm.explain is not None:
-            explanation = algorithm.explain(context)
-            affirmative_wins = explanation.answer
-            steps = explanation.steps
+    call_count = 0
+    operator_count = 0
+    steps: list[str] = []
+
+    def call_decider(
+        make_banner: Callable[[int, bool], str] | None = None,
+    ) -> bool:
+        nonlocal call_count, operator_count
+        call_count += 1
+        call_context = (
+            context if call_count == 1 else _derived_context(context, call_count)
+        )
+        with count_operators() as tally:
+            if trace and algorithm.explain is not None:
+                explanation = algorithm.explain(call_context)
+                answer = explanation.answer
+                call_steps = explanation.steps
+            else:
+                answer = algorithm.calculate(call_context)
+                call_steps = ()
+        operator_count += tally.count
+        if trace:
+            if make_banner is not None:
+                steps.append(make_banner(call_count, answer))
+            steps.extend(call_steps)
+        return answer
+
+    active: tuple[_Entry, ...] = tuple(enumerate(options))
+    multi = len(active) >= 3
+    while len(active) > 2:
+        size = len(active)
+        if size == 3:
+            first_group = active[:2]
+            second_group = active[1:]
+            banner = _group_banner(first_group, second_group) if trace else None
+            chosen = call_decider(banner)
+            active = first_group if chosen else second_group
+        elif size % 2 == 1:
+            half = size // 2
+            front = active[:half]
+            center = active[half]
+            back = active[half + 1 :]
+            banner = _center_banner(center[1]) if trace else None
+            joins_front = call_decider(banner)
+            if joins_front:
+                first_group = (*front, center)
+                second_group = back
+            else:
+                first_group = front
+                second_group = (center, *back)
+            banner = _group_banner(first_group, second_group) if trace else None
+            chosen = call_decider(banner)
+            active = first_group if chosen else second_group
         else:
-            affirmative_wins = algorithm.calculate(context)
-            steps = ()
+            half = size // 2
+            first_group = active[:half]
+            second_group = active[half:]
+            banner = _group_banner(first_group, second_group) if trace else None
+            chosen = call_decider(banner)
+            active = first_group if chosen else second_group
+
+    banner = _final_banner(active) if trace and multi else None
+    final_answer = call_decider(banner)
+    winner_index = _final_winner_index(active, final_answer)
     return Decision(
-        options=(affirmative, negative),
-        affirmative_wins=affirmative_wins,
+        options=options,
+        winner_index=winner_index,
         algorithm=algorithm.name,
         algorithm_version=algorithm.version,
         display_name=algorithm.label,
-        operator_count=tally.count,
-        steps=steps,
+        operator_count=operator_count,
+        steps=tuple(steps),
     )

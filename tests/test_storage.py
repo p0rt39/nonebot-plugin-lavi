@@ -304,3 +304,84 @@ def test_record_requires_a_complete_utc_context(context: dict[str, Any]) -> None
 
     with pytest.raises(ValidationError):
         _record(_ID_A, context=DecisionContext(**context))
+
+
+async def test_multi_option_record_roundtrips_winner_index(tmp_path) -> None:
+    store = _store(tmp_path)
+    record = _record(
+        _ID_A,
+        options=("红茶", "咖啡", "加奶"),
+        winner_index=2,
+        affirmative_wins=False,
+    )
+
+    await store.append(record)
+
+    loaded = await store.get(_ID_A)
+    assert loaded == record
+    assert loaded is not None
+    assert loaded.options == ("红茶", "咖啡", "加奶")
+    assert loaded.winner_index == 2
+    assert loaded.winning_index == 2
+    assert loaded.affirmative_wins is False
+    raw = json.loads(_file(tmp_path).read_text(encoding="utf-8"))
+    assert raw["records"][0]["winner_index"] == 2
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"options": ("A", "B", "C")},
+        {"options": ("A", "B"), "winner_index": 2, "affirmative_wins": False},
+        {"options": ("A", "B"), "winner_index": -1, "affirmative_wins": False},
+        {"options": ("A", "B", "C"), "winner_index": 0, "affirmative_wins": False},
+        {"options": ("A", "B", "C"), "winner_index": 1, "affirmative_wins": True},
+        {"options": ("only",)},
+    ],
+)
+def test_record_rejects_invalid_options_or_winner_index(
+    overrides: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        _record(_ID_A, **overrides)
+
+
+async def test_legacy_record_without_winner_index_stays_readable(
+    tmp_path,
+) -> None:
+    context = _context()
+    legacy_payload = {
+        "schema_version": 1,
+        "records": [
+            {
+                "record_id": str(_ID_A),
+                "context": {
+                    "timestamp": _TIMESTAMP.isoformat(),
+                    "pid": context.pid,
+                    "nonce1": context.nonce1,
+                    "nonce2": context.nonce2,
+                    "nonce3": context.nonce3,
+                },
+                "options": ["红茶", "咖啡"],
+                "algorithm": "trial",
+                "algorithm_version": 1,
+                "display_name": "裁判",
+                "affirmative_wins": False,
+                "operator_count": 13,
+            }
+        ],
+    }
+    _file(tmp_path).write_text(json.dumps(legacy_payload), encoding="utf-8")
+    store = _store(tmp_path)
+
+    loaded = await store.get(_ID_A)
+    assert loaded is not None
+    assert loaded.winner_index is None
+    assert loaded.winning_index == 1
+    assert loaded.options == ("红茶", "咖啡")
+    assert loaded.affirmative_wins is False
+
+    await store.append(_record(_ID_B, winner_index=0, affirmative_wins=True))
+    raw = json.loads(_file(tmp_path).read_text(encoding="utf-8"))
+    assert "winner_index" not in raw["records"][0]
+    assert raw["records"][1]["winner_index"] == 0

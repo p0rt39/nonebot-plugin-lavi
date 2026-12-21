@@ -1,18 +1,6 @@
 """Rendering for decision answers and detailed traces."""
 
 
-def test_unknown_algorithm_lists_available_choices() -> None:
-    from nonebot_plugin_lavi.render import render_unknown_algorithm
-
-    assert render_unknown_algorithm(
-        "missing",
-        available=("dayan（大衍）", "trial（裁判）"),
-    ) == (
-        "⚠️ 未知算法：「missing」\n"
-        "可用算法：dayan（大衍）、trial（裁判）；random（随机）"
-    )
-
-
 def test_answer_is_rendered_as_ritual_heading_and_result() -> None:
     from nonebot_plugin_lavi.render import render_answer
 
@@ -134,22 +122,6 @@ def test_custom_detailed_labels_and_empty_steps_header() -> None:
     )
 
 
-def test_custom_unknown_algorithm_copy_uses_both_placeholders() -> None:
-    from nonebot_plugin_lavi.config import TextConfig
-    from nonebot_plugin_lavi.render import render_unknown_algorithm
-
-    text = TextConfig(
-        unknown_algorithm="❌ 没有「{requested}」这个算法",
-        available_algorithms="可用的有：{available}",
-    )
-
-    assert render_unknown_algorithm(
-        "missing",
-        available=("dayan（大衍）", "trial（裁判）"),
-        text=text,
-    ) == ("❌ 没有「missing」这个算法\n可用的有：dayan（大衍）、trial（裁判）")
-
-
 def test_doubled_braces_render_literally() -> None:
     from nonebot_plugin_lavi.config import TextConfig
     from nonebot_plugin_lavi.render import render_answer
@@ -162,7 +134,11 @@ def test_doubled_braces_render_literally() -> None:
     )
 
 
-def _review_record(*, affirmative_wins: bool = True):
+def _review_record(
+    *,
+    winner_index: int = 0,
+    options: tuple[str, ...] = ("红茶", "咖啡"),
+):
     from uuid import UUID
     from datetime import datetime, timezone
 
@@ -178,12 +154,13 @@ def _review_record(*, affirmative_wins: bool = True):
     return DecisionRecord(
         record_id=UUID("00000000-0000-4000-8000-000000000001"),
         context=context,
-        options=("红茶", "咖啡"),
+        options=options,
         algorithm="trial",
         algorithm_version=1,
         display_name="裁判",
-        affirmative_wins=affirmative_wins,
+        affirmative_wins=winner_index == 0,
         operator_count=13,
+        winner_index=winner_index,
     )
 
 
@@ -205,7 +182,7 @@ def test_review_details_show_metadata_and_replay() -> None:
 
     replay = Decision(
         options=("红茶", "咖啡"),
-        affirmative_wins=True,
+        winner_index=0,
         algorithm="trial",
         algorithm_version=1,
         display_name="裁判",
@@ -235,7 +212,7 @@ def test_review_details_omit_the_replay_block_when_missing() -> None:
     from nonebot_plugin_lavi.render import render_review_details
 
     result = render_review_details(
-        _review_record(affirmative_wins=False),
+        _review_record(winner_index=1),
         replay=None,
     )
 
@@ -274,6 +251,7 @@ def test_review_collapses_dynamic_values_to_one_line() -> None:
         display_name="裁 判",
         affirmative_wins=False,
         operator_count=13,
+        winner_index=1,
     )
 
     summary = render_review_summary(record, status="复查不一致。")
@@ -315,4 +293,98 @@ def test_review_uses_custom_record_templates() -> None:
         "算法=裁判（trial v1）\n"
         "候选=1「红茶」 / 2「咖啡」\n"
         "数量=13"
+    )
+
+
+def test_review_summary_shows_multi_option_result() -> None:
+    from nonebot_plugin_lavi.render import render_review_summary
+
+    record = _review_record(
+        winner_index=2,
+        options=("红茶", "咖啡", "加奶"),
+    )
+
+    result = render_review_summary(record, status="复查一致。")
+
+    assert result == (
+        "记录 ID：00000000-0000-4000-8000-000000000001\n"
+        "原结果：第 3 项「加奶」\n"
+        "复查一致。"
+    )
+
+
+def test_review_details_show_multi_option_candidates_and_rounds() -> None:
+    from nonebot_plugin_lavi.render import render_review_details
+    from nonebot_plugin_lavi.protocol import Decision
+
+    record = _review_record(
+        winner_index=2,
+        options=("红茶", "咖啡", "加奶"),
+    )
+    replay = Decision(
+        options=record.options,
+        winner_index=2,
+        algorithm="trial",
+        algorithm_version=1,
+        display_name="裁判",
+        operator_count=26,
+        steps=(
+            "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 后半组",
+            "step one",
+            "第 2 次裁决：「咖啡」 vs 「加奶」→ 「加奶」",
+            "step two",
+        ),
+    )
+
+    result = render_review_details(record, replay=replay)
+
+    assert result == (
+        "决策时间：2024-05-06T07:08:09+00:00\n"
+        "原算法：裁判（trial v1）\n"
+        "原候选：1「红茶」 / 2「咖啡」 / 3「加奶」\n"
+        "原算子数量：13\n"
+        "\n"
+        "🔮 决断仪式：「裁判」\n"
+        "✨ 决断结果：「加奶」\n"
+        "\n"
+        "📊 算子数量：26\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 后半组\n"
+        "step one\n"
+        "第 2 次裁决：「咖啡」 vs 「加奶」→ 「加奶」\n"
+        "step two"
+    )
+
+
+def test_review_summary_accepts_legacy_record_without_winner_index() -> None:
+    from uuid import UUID
+    from datetime import datetime, timezone
+
+    from nonebot_plugin_lavi.render import render_review_summary
+    from nonebot_plugin_lavi.protocol import DecisionRecord, DecisionContext
+
+    context = DecisionContext(
+        timestamp=datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone.utc),
+        pid=10,
+        nonce1=1,
+        nonce2=2,
+        nonce3=3,
+    )
+    record = DecisionRecord(
+        record_id=UUID("00000000-0000-4000-8000-000000000001"),
+        context=context,
+        options=("红茶", "咖啡"),
+        algorithm="trial",
+        algorithm_version=1,
+        display_name="裁判",
+        affirmative_wins=True,
+        operator_count=13,
+    )
+
+    assert record.winner_index is None
+    assert record.winning_index == 0
+    assert render_review_summary(record, status="复查一致。") == (
+        "记录 ID：00000000-0000-4000-8000-000000000001\n"
+        "原结果：第 1 项「红茶」\n"
+        "复查一致。"
     )

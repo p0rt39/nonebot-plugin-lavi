@@ -1,4 +1,4 @@
-"""Observable behavior of the binary decision skeleton."""
+"""Observable behavior of the multi-candidate decision skeleton."""
 
 import os
 from typing import TYPE_CHECKING
@@ -54,132 +54,190 @@ def _algorithm(value: bool, *, name: str = "test") -> "Algorithm":
     return _algorithm_with(_constant(value), name=name)
 
 
-@pytest.mark.parametrize(
-    "arguments", ["", "   ", "\t\n", "明天会下雨吗？", "今天 要 出门吗"]
-)
+class _ScriptedDecider:
+    """Record each received context and answer calls from a script."""
+
+    def __init__(
+        self,
+        answers: tuple[bool, ...],
+        *,
+        name: str = "test",
+        display_name: str | None = None,
+        operator_counts: tuple[int, ...] = (),
+        step_lists: tuple[tuple[str, ...], ...] = (),
+        with_explain: bool = False,
+    ) -> None:
+        self._answers = iter(answers)
+        self._name = name
+        self._display_name = display_name
+        self._operator_counts = operator_counts
+        self._step_lists = step_lists
+        self._with_explain = with_explain
+        self._position = 0
+        self.calls: list["DecisionContext"] = []
+        self.calculations: list["DecisionContext"] = []
+        self.explanations: list["DecisionContext"] = []
+
+    def _result(self, context: "DecisionContext") -> tuple[bool, tuple[str, ...]]:
+        from nonebot_plugin_lavi.protocol import derive_algorithm_bits
+
+        position = self._position
+        self._position += 1
+        if position < len(self._operator_counts):
+            count = self._operator_counts[position]
+            if count:
+                derive_algorithm_bits(
+                    context,
+                    name=self._name,
+                    version=1,
+                    stage=f"call-{position + 1}",
+                    count=count,
+                )
+        answer = next(self._answers)
+        steps = self._step_lists[position] if position < len(self._step_lists) else ()
+        return answer, steps
+
+    def calculate(self, context: "DecisionContext") -> bool:
+        self.calculations.append(context)
+        self.calls.append(context)
+        answer, _ = self._result(context)
+        return answer
+
+    def explain(self, context: "DecisionContext") -> "Explanation":
+        from nonebot_plugin_lavi.protocol import Explanation
+
+        self.explanations.append(context)
+        self.calls.append(context)
+        answer, steps = self._result(context)
+        return Explanation(answer, steps)
+
+    def algorithm(self) -> "Algorithm":
+        from nonebot_plugin_lavi.protocol import Algorithm
+
+        return Algorithm(
+            name=self._name,
+            version=1,
+            weight=1,
+            calculate=self.calculate,
+            display_name=self._display_name,
+            explain=self.explain if self._with_explain else None,
+        )
+
+
 @pytest.mark.parametrize(("value", "expected"), [(True, "是"), (False, "否")])
-def test_yes_no_question_returns_corresponding_reply(
-    arguments: str, value: bool, expected: str
-) -> None:
+def test_yes_no_options_return_corresponding_reply(value: bool, expected: str) -> None:
     from nonebot_plugin_lavi.decision import decide
 
-    result = decide(arguments, context=_context(), selector=lambda _: _algorithm(value))
+    result = decide(
+        ("是", "否"), context=_context(), selector=lambda _: _algorithm(value)
+    )
 
     assert result.answer == expected
+    assert result.winner_index == (0 if value else 1)
+    assert result.options == ("是", "否")
 
 
 def test_two_candidates_are_replied_verbatim() -> None:
     from nonebot_plugin_lavi.decision import decide
 
     context = _context()
-    arguments = "  Earl-Grey　咖啡！  "
+    options = ("Earl-Grey", "咖啡！")
 
-    yes = decide(arguments, context=context, selector=lambda _: _algorithm(True))
-    no = decide(arguments, context=context, selector=lambda _: _algorithm(False))
+    yes = decide(options, context=context, selector=lambda _: _algorithm(True))
+    no = decide(options, context=context, selector=lambda _: _algorithm(False))
 
     assert yes.answer == "Earl-Grey"
+    assert yes.winner_index == 0
     assert no.answer == "咖啡！"
+    assert no.winner_index == 1
+    assert yes.options == options
+    assert no.options == options
 
 
-def test_repeated_candidates_stay_in_two_option_mode() -> None:
+def test_repeated_candidates_keep_winner_index_distinguishable() -> None:
     from nonebot_plugin_lavi.decision import decide
 
     context = _context()
-    arguments = "茶\t茶"
+    options = ("茶", "茶")
 
-    yes = decide(arguments, context=context, selector=lambda _: _algorithm(True))
-    no = decide(arguments, context=context, selector=lambda _: _algorithm(False))
+    yes = decide(options, context=context, selector=lambda _: _algorithm(True))
+    no = decide(options, context=context, selector=lambda _: _algorithm(False))
 
     assert yes.answer == "茶"
     assert no.answer == "茶"
-    assert yes.options == ("茶", "茶")
-    assert yes.affirmative_wins is True
-    assert no.affirmative_wins is False
+    assert yes.options == options
+    assert yes.winner_index == 0
+    assert no.winner_index == 1
 
 
 @pytest.mark.parametrize(
-    ("arguments", "algorithm", "text", "require_algorithm"),
+    ("arguments", "algorithm", "options"),
     [
-        ("", None, "", False),
-        ("   ", None, "   ", False),
-        ("trial", "trial", "", False),
-        ("红茶 咖啡", None, "红茶 咖啡", False),
-        ("missing 咖啡", None, "missing 咖啡", False),
-        ("trial 咖啡", "trial", "", False),
-        ("random 咖啡", "random", "", False),
-        ("trial 红茶 咖啡", "trial", "红茶 咖啡", True),
-        ("红茶 咖啡 加奶 少糖", None, "红茶 咖啡 加奶 少糖", False),
+        ("", None, ("是", "否")),
+        ("   ", None, ("是", "否")),
+        ("\t\n", None, ("是", "否")),
+        ("trial", "trial", ("是", "否")),
+        ("random", "random", ("是", "否")),
+        ("missing", None, ("是", "否")),
+        ("红茶 咖啡", None, ("红茶", "咖啡")),
+        ("missing 咖啡", None, ("missing", "咖啡")),
+        ("trial 咖啡", "trial", ("是", "否")),
+        ("random 咖啡", "random", ("是", "否")),
+        ("trial random", "trial", ("是", "否")),
+        ("trial 红茶 咖啡", "trial", ("红茶", "咖啡")),
+        ("trial 红茶 咖啡 加奶", "trial", ("红茶", "咖啡", "加奶")),
+        ("missing 红茶 咖啡", None, ("missing", "红茶", "咖啡")),
+        ("红茶 咖啡 加奶", None, ("红茶", "咖啡", "加奶")),
+        ("  Earl-Grey　咖啡！  加奶 ", None, ("Earl-Grey", "咖啡！", "加奶")),
+        ("茶\t茶 茶", None, ("茶", "茶", "茶")),
     ],
 )
-def test_parse_invocation_splits_by_field_count(
+def test_parse_invocation_rules(
     arguments: str,
     algorithm: str | None,
-    text: str,
-    require_algorithm: bool,
+    options: tuple[str, ...],
 ) -> None:
-    from nonebot_plugin_lavi.decision import parse_invocation
+    from nonebot_plugin_lavi.decision import ParsedInvocation, parse_invocation
 
     invocation = parse_invocation(arguments)
 
-    assert invocation.algorithm == algorithm
-    assert invocation.text == text
-    assert invocation.require_algorithm is require_algorithm
+    assert invocation == ParsedInvocation(algorithm=algorithm, options=options)
 
 
-def test_single_field_invocation_keeps_yes_no_options() -> None:
-    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
+def test_parse_invocation_uses_custom_default_options() -> None:
+    from nonebot_plugin_lavi.decision import ParsedInvocation, parse_invocation
 
-    invocation = parse_invocation("trial")
+    defaults = ("好", "不好")
 
-    assert parse_options(invocation.text) == ("是", "否")
-
-
-def test_two_field_invocation_with_known_algorithm_drops_second() -> None:
-    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
-
-    invocation = parse_invocation("trial 咖啡")
-
-    assert invocation.algorithm == "trial"
-    assert parse_options(invocation.text) == ("是", "否")
-
-
-def test_two_field_invocation_with_unknown_first_keeps_candidates() -> None:
-    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
-
-    invocation = parse_invocation("missing 咖啡")
-
-    assert invocation.algorithm is None
-    assert parse_options(invocation.text) == ("missing", "咖啡")
-
-
-def test_three_field_invocation_keeps_two_candidates() -> None:
-    from nonebot_plugin_lavi.decision import parse_options, parse_invocation
-
-    invocation = parse_invocation("trial 红茶 咖啡")
-
-    assert parse_options(invocation.text) == ("红茶", "咖啡")
-
-
-def test_parse_options_uses_configured_reply_words() -> None:
-    from nonebot_plugin_lavi.decision import parse_options
-
-    assert parse_options("", options=("好", "不好")) == ("好", "不好")
-    assert parse_options("红茶 咖啡", options=("好", "不好")) == ("红茶", "咖啡")
+    assert parse_invocation("", default_options=defaults) == ParsedInvocation(
+        None, defaults
+    )
+    assert parse_invocation("missing", default_options=defaults) == ParsedInvocation(
+        None, defaults
+    )
+    assert parse_invocation("trial 咖啡", default_options=defaults) == ParsedInvocation(
+        "trial", defaults
+    )
+    assert parse_invocation(
+        "trial 红茶 咖啡", default_options=defaults
+    ) == ParsedInvocation("trial", ("红茶", "咖啡"))
+    assert parse_invocation("红茶 咖啡", default_options=defaults) == ParsedInvocation(
+        None, ("红茶", "咖啡")
+    )
 
 
 def test_decision_uses_configured_reply_words() -> None:
     from nonebot_plugin_lavi.decision import decide
 
     result = decide(
-        "",
+        ("好", "不好"),
         context=_context(),
         selector=lambda _: _algorithm(False),
-        options=("好", "不好"),
     )
 
     assert result.answer == "不好"
     assert result.options == ("好", "不好")
-    assert result.affirmative_wins is False
+    assert result.winner_index == 1
 
 
 def test_selector_picks_one_algorithm_for_the_shared_context() -> None:
@@ -204,7 +262,7 @@ def test_selector_picks_one_algorithm_for_the_shared_context() -> None:
             calculator = acknowledge if received.pid % 2 == 0 else reject
             return _algorithm_with(calculator)
 
-        result = decide("红茶 咖啡", context=context, selector=selector)
+        result = decide(("红茶", "咖啡"), context=context, selector=selector)
 
         assert len(selected) == 1
         assert selected[0] is context
@@ -242,11 +300,11 @@ def test_decision_reports_algorithm_and_algorithm_operator_count() -> None:
         derive_operators(received)
         return algorithm
 
-    result = decide("红茶 咖啡", context=context, selector=selector)
+    result = decide(("红茶", "咖啡"), context=context, selector=selector)
 
     assert result.answer == "红茶"
+    assert result.winner_index == 0
     assert result.options == ("红茶", "咖啡")
-    assert result.affirmative_wins is True
     assert result.algorithm == "probe"
     assert result.algorithm_version == 1
     assert result.display_name == "probe"
@@ -262,7 +320,7 @@ def test_decision_keeps_stable_name_and_uses_display_name_for_replies() -> None:
         display_name="探测",
     )
 
-    result = decide("红茶 咖啡", context=_context(), selector=lambda _: algorithm)
+    result = decide(("红茶", "咖啡"), context=_context(), selector=lambda _: algorithm)
 
     assert result.algorithm == "probe"
     assert result.display_name == "探测"
@@ -294,13 +352,14 @@ def test_trace_uses_the_explanation_without_calling_calculate() -> None:
     algorithm = _algorithm_with(calculate, name="probe", explain=explain)
 
     traced = decide(
-        "红茶 咖啡",
+        ("红茶", "咖啡"),
         context=context,
         selector=lambda _: algorithm,
         trace=True,
     )
 
     assert traced.answer == "红茶"
+    assert traced.winner_index == 0
     assert traced.steps == ("step one", "step two")
     assert traced.operator_count == 3
     assert traced.display_name == "probe"
@@ -308,13 +367,14 @@ def test_trace_uses_the_explanation_without_calling_calculate() -> None:
     assert explain_calls == [context]
 
     untraced = decide(
-        "红茶 咖啡",
+        ("红茶", "咖啡"),
         context=context,
         selector=lambda _: algorithm,
         trace=False,
     )
 
     assert untraced.answer == "咖啡"
+    assert untraced.winner_index == 1
     assert untraced.steps == ()
     assert calculate_calls == [context]
     assert explain_calls == [context]
@@ -342,7 +402,24 @@ def test_calculator_error_propagates() -> None:
     algorithm = _algorithm_with(fail)
 
     with pytest.raises(ValueError, match="calculator failed"):
-        decide("红茶 咖啡", context=_context(), selector=lambda _: algorithm)
+        decide(("红茶", "咖啡"), context=_context(), selector=lambda _: algorithm)
+
+
+def test_explain_error_propagates() -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    def fail(_: "DecisionContext") -> "Explanation":
+        raise ValueError("explain failed")
+
+    algorithm = _algorithm_with(_constant(False), explain=fail)
+
+    with pytest.raises(ValueError, match="explain failed"):
+        decide(
+            ("红茶", "咖啡"),
+            context=_context(),
+            selector=lambda _: algorithm,
+            trace=True,
+        )
 
 
 def test_selector_error_propagates() -> None:
@@ -352,4 +429,370 @@ def test_selector_error_propagates() -> None:
         raise ValueError("selector failed")
 
     with pytest.raises(ValueError, match="selector failed"):
-        decide("红茶 咖啡", context=_context(), selector=fail)
+        decide(("红茶", "咖啡"), context=_context(), selector=fail)
+
+
+@pytest.mark.parametrize("options", [(), ("只有一项",)])
+def test_decide_requires_at_least_two_options(options: tuple[str, ...]) -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    with pytest.raises(ValueError, match="at least two options are required"):
+        decide(options, context=_context(), selector=lambda _: _algorithm(True))
+
+
+@pytest.mark.parametrize(
+    ("options", "winner_index", "match"),
+    [
+        (("只有一项",), 0, "at least two options are required"),
+        (("A", "B"), 2, "winner_index"),
+        (("A", "B"), -1, "winner_index"),
+    ],
+)
+def test_decision_rejects_invalid_options_and_winner_index(
+    options: tuple[str, ...],
+    winner_index: int,
+    match: str,
+) -> None:
+    from nonebot_plugin_lavi.protocol import Decision
+
+    with pytest.raises(ValueError, match=match):
+        Decision(
+            options=options,
+            winner_index=winner_index,
+            algorithm="probe",
+            algorithm_version=1,
+            display_name="探测",
+            operator_count=0,
+        )
+
+
+@pytest.mark.parametrize(
+    ("options", "answers", "expected_winner", "expected_calls", "expected_banners"),
+    [
+        (
+            ("A", "B", "C"),
+            (True, True),
+            0,
+            2,
+            (
+                "第 1 次裁决：前半组「A / B」 vs 后半组「B / C」→ 前半组",
+                "第 2 次裁决：「A」 vs 「B」→ 「A」",
+            ),
+        ),
+        (
+            ("A", "B", "C"),
+            (False, True),
+            1,
+            2,
+            (
+                "第 1 次裁决：前半组「A / B」 vs 后半组「B / C」→ 后半组",
+                "第 2 次裁决：「B」 vs 「C」→ 「B」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D"),
+            (True, False),
+            1,
+            2,
+            (
+                "第 1 次裁决：前半组「A / B」 vs 后半组「C / D」→ 前半组",
+                "第 2 次裁决：「A」 vs 「B」→ 「B」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D"),
+            (False, True),
+            2,
+            2,
+            (
+                "第 1 次裁决：前半组「A / B」 vs 后半组「C / D」→ 后半组",
+                "第 2 次裁决：「C」 vs 「D」→ 「C」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E"),
+            (True, True, True, True),
+            0,
+            4,
+            (
+                "第 1 次裁决：中间项「C」归入前半组",
+                "第 2 次裁决：前半组「A / B / C」 vs 后半组「D / E」→ 前半组",
+                "第 3 次裁决：前半组「A / B」 vs 后半组「B / C」→ 前半组",
+                "第 4 次裁决：「A」 vs 「B」→ 「A」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E"),
+            (True, False, True),
+            3,
+            3,
+            (
+                "第 1 次裁决：中间项「C」归入前半组",
+                "第 2 次裁决：前半组「A / B / C」 vs 后半组「D / E」→ 后半组",
+                "第 3 次裁决：「D」 vs 「E」→ 「D」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E"),
+            (False, True, True),
+            0,
+            3,
+            (
+                "第 1 次裁决：中间项「C」归入后半组",
+                "第 2 次裁决：前半组「A / B」 vs 后半组「C / D / E」→ 前半组",
+                "第 3 次裁决：「A」 vs 「B」→ 「A」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E"),
+            (False, False, False, False),
+            4,
+            4,
+            (
+                "第 1 次裁决：中间项「C」归入后半组",
+                "第 2 次裁决：前半组「A / B」 vs 后半组「C / D / E」→ 后半组",
+                "第 3 次裁决：前半组「C / D」 vs 后半组「D / E」→ 后半组",
+                "第 4 次裁决：「D」 vs 「E」→ 「E」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E", "F"),
+            (True, True, True),
+            0,
+            3,
+            (
+                "第 1 次裁决：前半组「A / B / C」 vs 后半组「D / E / F」→ 前半组",
+                "第 2 次裁决：前半组「A / B」 vs 后半组「B / C」→ 前半组",
+                "第 3 次裁决：「A」 vs 「B」→ 「A」",
+            ),
+        ),
+        (
+            ("A", "B", "C", "D", "E", "F"),
+            (False, False, False),
+            5,
+            3,
+            (
+                "第 1 次裁决：前半组「A / B / C」 vs 后半组「D / E / F」→ 后半组",
+                "第 2 次裁决：前半组「D / E」 vs 后半组「E / F」→ 后半组",
+                "第 3 次裁决：「E」 vs 「F」→ 「F」",
+            ),
+        ),
+    ],
+)
+def test_logic_a_brackets_candidates_with_round_banners(
+    options: tuple[str, ...],
+    answers: tuple[bool, ...],
+    expected_winner: int,
+    expected_calls: int,
+    expected_banners: tuple[str, ...],
+) -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    decider = _ScriptedDecider(answers)
+    result = decide(
+        options,
+        context=_context(),
+        selector=lambda _: decider.algorithm(),
+        trace=True,
+    )
+
+    assert result.options == options
+    assert result.winner_index == expected_winner
+    assert result.answer == options[expected_winner]
+    assert len(decider.calls) == expected_calls
+    assert result.steps == expected_banners
+
+
+def test_trace_false_omits_round_banners_and_algorithm_steps() -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    decider = _ScriptedDecider(
+        (True, True),
+        step_lists=(("first call",), ("second call",)),
+        with_explain=True,
+    )
+    result = decide(
+        ("A", "B", "C"),
+        context=_context(),
+        selector=lambda _: decider.algorithm(),
+        trace=False,
+    )
+
+    assert result.winner_index == 0
+    assert result.steps == ()
+    assert decider.explanations == []
+    assert len(decider.calculations) == 2
+
+
+def test_trace_interleaves_banners_and_explanation_steps() -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    decider = _ScriptedDecider(
+        (True, False),
+        step_lists=(("call one", "call one detail"), ("call two",)),
+        with_explain=True,
+    )
+    result = decide(
+        ("A", "B", "C"),
+        context=_context(),
+        selector=lambda _: decider.algorithm(),
+        trace=True,
+    )
+
+    assert result.winner_index == 1
+    assert result.steps == (
+        "第 1 次裁决：前半组「A / B」 vs 后半组「B / C」→ 前半组",
+        "call one",
+        "call one detail",
+        "第 2 次裁决：「A」 vs 「B」→ 「B」",
+        "call two",
+    )
+    assert decider.calculations == []
+    assert len(decider.explanations) == 2
+
+
+def test_multi_round_calls_use_original_then_derived_contexts() -> None:
+    from nonebot_plugin_lavi.decision import decide
+    from nonebot_plugin_lavi.protocol import DecisionContext, derive_seed
+    from nonebot_plugin_lavi.selector import derive_operators
+
+    context = _context()
+    decider = _ScriptedDecider((True, True, True, True))
+    selector_calls: list["DecisionContext"] = []
+
+    def selector(received: "DecisionContext") -> "Algorithm":
+        selector_calls.append(received)
+        derive_operators(received)
+        return decider.algorithm()
+
+    result = decide(
+        ("A", "B", "C", "D", "E"),
+        context=context,
+        selector=selector,
+    )
+
+    assert selector_calls == [context]
+    assert len(decider.calls) == 4
+    assert decider.calls[0] is context
+    for call_index, received in enumerate(decider.calls[1:], start=2):
+        expected = DecisionContext(
+            timestamp=context.timestamp,
+            pid=context.pid,
+            nonce1=derive_seed(context, purpose=f"decision:call:{call_index}:nonce1"),
+            nonce2=derive_seed(context, purpose=f"decision:call:{call_index}:nonce2"),
+            nonce3=derive_seed(context, purpose=f"decision:call:{call_index}:nonce3"),
+        )
+        assert received == expected
+    assert (
+        len(
+            {
+                (received.nonce1, received.nonce2, received.nonce3)
+                for received in decider.calls
+            }
+        )
+        == 4
+    )
+    assert result.operator_count == 0
+
+
+def test_operator_count_sums_each_decider_call_only() -> None:
+    from nonebot_plugin_lavi.decision import decide
+    from nonebot_plugin_lavi.selector import derive_operators
+
+    context = _context()
+    decider = _ScriptedDecider(
+        (True, True, True, True),
+        operator_counts=(2, 3, 4, 5),
+    )
+
+    def selector(received: "DecisionContext") -> "Algorithm":
+        derive_operators(received)
+        return decider.algorithm()
+
+    result = decide(
+        ("A", "B", "C", "D", "E"),
+        context=context,
+        selector=selector,
+        trace=True,
+    )
+
+    assert result.operator_count == 14
+    assert len(decider.calls) == 4
+
+
+def test_same_context_replays_identically() -> None:
+    from nonebot_plugin_lavi.decision import decide
+    from nonebot_plugin_lavi.protocol import Explanation, derive_algorithm_bits
+
+    def calculate(received: "DecisionContext") -> bool:
+        bits = derive_algorithm_bits(
+            received,
+            name="probe",
+            version=1,
+            stage="marks",
+            count=1,
+        )
+        return bits[0] == 1
+
+    def explain(received: "DecisionContext") -> "Explanation":
+        bits = derive_algorithm_bits(
+            received,
+            name="probe",
+            version=1,
+            stage="marks",
+            count=3,
+        )
+        return Explanation(bits[0] == 1, tuple(f"bit={bit}" for bit in bits))
+
+    algorithm = _algorithm_with(calculate, name="probe", explain=explain)
+    context = _context()
+    options = ("A", "B", "C", "D", "E")
+
+    first = decide(options, context=context, selector=lambda _: algorithm, trace=True)
+    second = decide(options, context=context, selector=lambda _: algorithm, trace=True)
+
+    assert first == second
+    assert first.operator_count > 0
+    assert first.steps
+
+
+def test_repeated_text_candidates_keep_original_winner_index() -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    decider = _ScriptedDecider((True, False))
+    result = decide(
+        ("茶", "茶", "茶"),
+        context=_context(),
+        selector=lambda _: decider.algorithm(),
+        trace=True,
+    )
+
+    assert result.options == ("茶", "茶", "茶")
+    assert result.answer == "茶"
+    assert result.winner_index == 1
+    assert result.steps == (
+        "第 1 次裁决：前半组「茶 / 茶」 vs 后半组「茶 / 茶」→ 前半组",
+        "第 2 次裁决：「茶」 vs 「茶」→ 「茶」",
+    )
+
+
+@pytest.mark.parametrize("size", range(3, 13))
+@pytest.mark.parametrize("answer", [True, False])
+def test_logic_a_always_ends_in_a_valid_winner(size: int, answer: bool) -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    calls: list["DecisionContext"] = []
+
+    def calculate(received: "DecisionContext") -> bool:
+        calls.append(received)
+        return answer
+
+    algorithm = _algorithm_with(calculate)
+    options = tuple(f"O{index}" for index in range(size))
+
+    result = decide(options, context=_context(), selector=lambda _: algorithm)
+
+    assert 0 <= result.winner_index < size
+    assert result.answer == options[result.winner_index]
+    assert len(calls) >= 2
+    assert len(calls) <= 2 * (size - 1)

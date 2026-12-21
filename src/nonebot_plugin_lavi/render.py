@@ -1,7 +1,5 @@
 """Render decision answers and detailed traces as adapter-safe text."""
 
-from collections.abc import Sequence
-
 from .config import TextConfig
 from .protocol import Decision, DecisionRecord
 
@@ -10,22 +8,6 @@ _DEFAULT_TEXT = TextConfig()
 
 def _single_line(text: str) -> str:
     return " ".join(text.split())
-
-
-def render_unknown_algorithm(
-    requested: str,
-    *,
-    available: Sequence[str],
-    text: TextConfig = _DEFAULT_TEXT,
-) -> str:
-    """Return the usable algorithm names after an unknown selection."""
-    options = "、".join(available)
-    return "\n".join(
-        (
-            text.unknown_algorithm.format(requested=_single_line(requested)),
-            text.available_algorithms.format(available=options),
-        )
-    )
 
 
 def render_answer(
@@ -86,8 +68,9 @@ def render_review_summary(
     text: TextConfig = _DEFAULT_TEXT,
 ) -> str:
     """Return the record ID, original result and check verdict."""
-    position = 1 if record.affirmative_wins else 2
-    answer = record.options[position - 1]
+    index = record.winning_index
+    position = index + 1
+    answer = record.options[index]
     return "\n".join(
         (
             text.record_id.format(record_id=str(record.record_id)),

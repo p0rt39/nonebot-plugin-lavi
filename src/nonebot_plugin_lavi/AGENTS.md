@@ -11,17 +11,24 @@ Scope：`src/nonebot_plugin_lavi/`（Python 包根）。先读根 `AGENTS.md`。
   **必须与 `../../README.md` 配置表保持一致**——修改默认值的同一时间更新 README 表格。
 - `protocol.py`：跨子模块共享的领域模型、决策上下文、`Algorithm` 元数据（稳定 `name`
   与可选 `display_name`）、选择器/计算器类型、`Explanation`/`Decision` 结果、持久化用
-  `DecisionRecord`、算子计量与种子派生。不得反向 import 插件入口或算法包。
-- `decision.py`：`/lavi` 参数解析（算法名、单项问题、两个候选项）和选择器→算法的编排，
-  产出带稳定算法名、版本、显示名、候选与胜方、算法算子数与可选演算步骤的 `Decision`；
-  不依赖 NoneBot，也不内置占卜算法。
+  `DecisionRecord`（`options` 任意候选、`winner_index` 与旧版 `affirmative_wins`
+  兼容字段、`winning_index` 派生属性与模型校验）、算子计量与种子派生。不得反向 import
+  插件入口或算法包。
+- `decision.py`：`/lavi` 参数解析（空白切分、首字段算法名覆盖、单字段未知回退、2 候选
+  与 3+ 候选）及多轮逻辑 A 编排（3 项重叠分组、奇数中心归属+选组、偶数对半分组、最终
+  二选一），为后续裁决轮次确定性派生子上下文、逐次累计算法算子数并生成逐轮详细步骤，
+  产出带稳定算法名、版本、显示名、全部候选、原序胜方索引、算子数与可选演算步骤的
+  `Decision`；不依赖 NoneBot，也不内置占卜算法。
 - `selector.py`：算法注册表校验、可用算法枚举与固定/随机选择策略；不执行算法、不采样熵。
 - `command.py`：`/lavi` 与 `/lavireview` 处理函数，接收参数、历史存储与默认选择器，按
-  字段数决定是否构建单次算法选择器；`handle_lavi()` 与 `handle_review()` 都返回
-  `DecisionReply`（简洁首条与可选详细内容），不得持有 `Matcher` 或 import 插件入口。
+  解析结果决定是否构建单次算法选择器，记录 `options`/`winner_index`/
+  `affirmative_wins`，复查按 `winning_index` 与 `operator_count` 核对；`handle_lavi()`
+  与 `handle_review()` 都返回 `DecisionReply`（简洁首条与可选详细内容），不得持有
+  `Matcher` 或 import 插件入口。
 - `storage.py`：把最近 N 条 `DecisionRecord` 原子滚动保存到 `data_dir/history.json`；
   跨进程文件锁、整文件校验、写失败不覆盖原件；查询只读当前窗口。
-- `render.py`：把决策答案、参数错误与复查结果渲染为适配器无关的多行展示文本；行模板来自
+- `render.py`：把决策答案、详细步骤与复查结果渲染为适配器无关的多行展示文本（复查摘要
+  按 `winning_index` 定位第 N 项、详情列出全部候选）；行模板来自
   `TextConfig`，`render_answer()` / `render_review_summary()` 生成首条内容，
   `render_details()` / `render_review_details()` 单独生成转发块；不参与决策，也不采样熵。
 - `forward.py`：OneBot V11 合并转发工具——构造自定义节点，按群/私聊调用专用 API；仅在
