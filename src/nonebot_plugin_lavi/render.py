@@ -98,7 +98,10 @@ def render_review_details(
         for index, option in enumerate(record.options, start=1)
     )
     algorithm = _single_line(
-        f"{record.display_name}（{record.algorithm} v{record.algorithm_version}）"
+        "、".join(
+            f"{use.display_name}（{use.name} v{use.version}）"
+            for use in record.used_algorithms
+        )
     )
     lines = [
         text.record_time.format(timestamp=record.context.timestamp.isoformat()),
@@ -111,7 +114,7 @@ def render_review_details(
         lines.append(
             render_detailed(
                 replay.answer,
-                decider=replay.display_name,
+                decider=replay.decider_label,
                 operator_count=replay.operator_count,
                 steps=replay.steps,
                 text=text,

@@ -40,6 +40,9 @@ def _record_for(
     context: DecisionContext,
     decision: Decision,
 ) -> DecisionRecord:
+    round_algorithms = (
+        decision.round_algorithms if len(decision.used_algorithms) >= 2 else None
+    )
     return DecisionRecord(
         record_id=record_id,
         context=context,
@@ -50,6 +53,7 @@ def _record_for(
         affirmative_wins=decision.winner_index == 0,
         operator_count=decision.operator_count,
         winner_index=decision.winner_index,
+        round_algorithms=round_algorithms,
     )
 
 
@@ -96,7 +100,7 @@ async def handle_lavi(
     lines = [
         render_answer(
             decision.answer,
-            decider=decision.display_name,
+            decider=decision.decider_label,
             text=text,
         ),
         text.record_id.format(record_id=str(record.record_id)),
@@ -135,6 +139,31 @@ def _find_algorithm(name: str, version: int) -> Algorithm | None:
     return None
 
 
+def _resolve_record_algorithms(
+    record: DecisionRecord,
+) -> tuple[Algorithm, ...] | None:
+    if record.round_algorithms is None:
+        algorithm = _find_algorithm(record.algorithm, record.algorithm_version)
+        if algorithm is None:
+            return None
+        return (algorithm,)
+    resolved: list[Algorithm] = []
+    for use in record.round_algorithms:
+        algorithm = _find_algorithm(use.name, use.version)
+        if algorithm is None:
+            return None
+        resolved.append(algorithm)
+    return tuple(resolved)
+
+
+def _recorded_algorithms_match(record: DecisionRecord, replay: Decision) -> bool:
+    if record.round_algorithms is None:
+        return True
+    return [(use.name, use.version) for use in replay.round_algorithms] == [
+        (use.name, use.version) for use in record.round_algorithms
+    ]
+
+
 def _review_reply(
     record: DecisionRecord,
     *,
@@ -169,19 +198,37 @@ async def handle_review(
     if record is None:
         return DecisionReply(summary=text.record_missing)
 
-    algorithm = _find_algorithm(record.algorithm, record.algorithm_version)
-    if algorithm is None:
+    resolved = _resolve_record_algorithms(record)
+    if resolved is None:
         return _review_reply(
             record,
             replay=None,
             status=text.review_version_unavailable,
             text=text,
         )
+    if record.round_algorithms is None:
+        fixed: Algorithm | None = resolved[0]
+        algorithms: tuple[Algorithm, ...] = ()
+    else:
+        fixed = None
+        algorithms = resolved
+    selected_count = 0
+
+    def selector(_context: DecisionContext) -> Algorithm:
+        nonlocal selected_count
+        if fixed is not None:
+            return fixed
+        if selected_count >= len(algorithms):
+            raise RuntimeError("replay exceeded recorded rounds")
+        chosen = algorithms[selected_count]
+        selected_count += 1
+        return chosen
+
     try:
         replay = decide(
             record.options,
             context=record.context,
-            selector=lambda _context: algorithm,
+            selector=selector,
             trace=True,
         )
     except Exception:
@@ -200,6 +247,7 @@ async def handle_review(
     matched = (
         replay.winner_index == record.winning_index
         and replay.operator_count == record.operator_count
+        and _recorded_algorithms_match(record, replay)
     )
     return _review_reply(
         record,

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from .protocol import (
     Decision,
     Selector,
+    AlgorithmUse,
     DecisionContext,
     derive_seed,
     count_operators,
@@ -111,12 +112,13 @@ def decide(
     selector: Selector,
     trace: bool = False,
 ) -> Decision:
-    """Select one algorithm, evaluate it in one or more rounds, and answer.
+    """Select an algorithm per decider call, evaluate the rounds, and answer.
 
-    ``selector`` is called once with the original ``context`` and the chosen
-    algorithm is reused for every decider call. The first decider call also
-    receives the original context; later calls get a deterministic sub-context
-    derived from it, so the entire decision replays without new sampling.
+    ``selector`` is called once per decider call with that call's context: the
+    first call receives the original ``context`` and later calls receive
+    deterministic sub-contexts derived from it. Fixed selectors therefore keep
+    returning the same algorithm, while ``random`` can choose a different
+    algorithm each round without new sampling and still replays deterministically.
     ``operator_count`` sums only the 64-bit operators derived by the algorithm
     calls, excluding selector work and sub-context derivation. With three or
     more candidates a logic-A bracket narrows the field to two before the final
@@ -126,10 +128,10 @@ def decide(
     if len(options) < 2:
         raise ValueError("at least two options are required")
 
-    algorithm = selector(context)
     call_count = 0
     operator_count = 0
     steps: list[str] = []
+    round_algorithms: list[AlgorithmUse] = []
 
     def call_decider(
         make_banner: Callable[[int, bool], str] | None = None,
@@ -138,6 +140,14 @@ def decide(
         call_count += 1
         call_context = (
             context if call_count == 1 else _derived_context(context, call_count)
+        )
+        algorithm = selector(call_context)
+        round_algorithms.append(
+            AlgorithmUse(
+                name=algorithm.name,
+                version=algorithm.version,
+                display_name=algorithm.label,
+            )
         )
         with count_operators() as tally:
             if trace and algorithm.explain is not None:
@@ -191,12 +201,14 @@ def decide(
     banner = _final_banner(active) if trace and multi else None
     final_answer = call_decider(banner)
     winner_index = _final_winner_index(active, final_answer)
+    primary = round_algorithms[0]
     return Decision(
         options=options,
         winner_index=winner_index,
-        algorithm=algorithm.name,
-        algorithm_version=algorithm.version,
-        display_name=algorithm.label,
+        algorithm=primary.name,
+        algorithm_version=primary.version,
+        display_name=primary.display_name,
         operator_count=operator_count,
         steps=tuple(steps),
+        round_algorithms=tuple(round_algorithms),
     )

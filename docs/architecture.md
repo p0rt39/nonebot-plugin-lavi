@@ -71,15 +71,16 @@ arguments ──parse_invocation──> (algorithm?, options)
                                    │
               algorithm? ──build_selector(name)──> per-command selector
                                    │
-capture_context() ──> DecisionContext ──selector──> Algorithm (called once)
-                                                       │
-                              logic A rounds: decide(options, algorithm)
+capture_context() ──> DecisionContext
+                                   │
+                          logic A rounds: selector(call_context) ──> Algorithm
                               round i context: original (i=1) or derived (i>=2)
                               Algorithm.calculate(ctx) ──> bool
                               Algorithm.explain(ctx) ──> Explanation
                                    │
-                             result: Decision(options, winner_index, algorithm,
-                                              version, display_name, operators, steps)
+                             result: Decision(options, winner_index, round_algorithms,
+                                              primary algorithm/version/display_name,
+                                              operator_count, steps)
                                         │
         render_answer + render_details / review summary + review details
                                         │
@@ -101,11 +102,13 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
     静默回退配置算法）；其余 2 个及以上字段全部作为候选——2 个字段即两个候选，
     3 个及以上字段进入逻辑 A。未知算法不再产生错误提示或中止命令。
 - `capture_context()` 只采样一次 UTC 时间、进程 `pid` 与三个独立的 64 位 `nonce`，
-  封装为 `DecisionContext`。`selector(context)` 只调用一次并接收原始上下文，选出的同一个
-  `Algorithm` 用于本次全部裁决调用；选择器与算法看不到命令原文，也不能各自重新采样。
-  `random` 也只在这一次选择中生效。
-- 多轮随机性：第 1 次裁决调用直接使用原始 `context`（两候选路径与旧版逐位一致）；
-  第 `i >= 2` 次调用使用由原始上下文确定性派生的子上下文：
+  封装为 `DecisionContext`。每次裁决调用都会以该轮的上下文调用一次 `selector`：固定
+  选择器始终返回同一算法，`random` 选择器则为每一轮独立随机选择算法。选择器与算法
+  看不到命令原文，也不能各自重新采样。选择器与算法分开计数：每次选择器派生、以及
+  派生子上下文的种子派生都在 `count_operators()` 之外，不计入 `operator_count`。
+- 多轮随机性与上下文：第 1 次裁决调用直接使用原始 `context`（两候选路径与旧版逐位
+  一致），选择器也接收该原始上下文；第 `i >= 2` 次调用使用由原始上下文确定性派生的
+  子上下文（选择器与算法都接收该轮的 `call_context`）：
   ```python
   DecisionContext(
       timestamp=context.timestamp,
@@ -117,7 +120,9 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
   ```
   派生在 `count_operators()` 之外执行，不计入算子数；每次算法调用各自进入一次
   `with count_operators()`，`Decision.operator_count` 是各次调用计数之和，不含选择器与
-  派生子上下文的开销。
+  派生子上下文的开销。每轮实际使用的算法记录为
+  `AlgorithmUse(name, version, display_name)`，`Decision.round_algorithms` 保存逐轮
+  序列；固定算法多轮时序列元素相同，`random` 多轮时可能出现不同算法。
 - 逻辑 A 用 `(original_index, text)` 条目追踪候选，布尔约定：`True` = 选择前半组 /
   归入前半组 / 最终选第一项，`False` = 后半组 / 最终选第二项。`len(options) >= 3` 时循环
   直到恰剩 2 项：
@@ -147,12 +152,17 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
   每条一行，只使用传入的 `DecisionContext` 派生值构造。`selector` / `calculate` /
   `explain` 抛出的异常原样向上传播。
 - `Decision` 字段为 `options: tuple[str, ...]`、`winner_index: int`、`algorithm`、
-  `algorithm_version`、`display_name`、`operator_count`、`steps: tuple[str, ...] = ()`；
-  `__post_init__` 校验 `len(options) >= 2` 且 `0 <= winner_index < len(options)`，
-  `answer` 属性返回 `options[winner_index]`。`display_name` 来自 `Algorithm.label`：
-  优先使用 `Algorithm.display_name`，未设置时回退到稳定的 `name`；`Decision.algorithm`
-  始终保留稳定 ID。
-- 命令层用 `render.render_answer()` 生成首行与结果行，简洁模式也显示算法名；`detailed`
+  `algorithm_version`、`display_name`、`operator_count`、`steps: tuple[str, ...] = ()`
+  与 `round_algorithms: tuple[AlgorithmUse, ...] = ()`；标量
+  `algorithm`/`algorithm_version`/`display_name` 描述首轮算法，`__post_init__` 校验
+  `len(options) >= 2`、`0 <= winner_index < len(options)` 及首轮字段与
+  `round_algorithms[0]` 一致。`answer` 属性返回 `options[winner_index]`。
+  `display_name` 来自 `Algorithm.label`：优先使用 `Algorithm.display_name`，未设置时
+  回退到稳定的 `name`；`Decision.algorithm` 始终保留稳定 ID。`used_algorithms` 按首次
+  使用顺序去重，`decider_label` 在只使用一种算法时返回该算法显示名，使用两种及以上
+  不同算法时返回 `N 种算法`（简洁回复不罗列算法名）。
+- 命令层用 `render.render_answer()` 生成首行与结果行，传入 `decision.decider_label`
+  （单算法显示算法名，多算法显示 `N 种算法`）；`detailed`
   开启时另用 `render.render_details()` 生成算子数行与步骤，作为 OneBot V11 合并转发的
   节点内容，不再拼进首条回复；其他适配器按第二条普通消息发送。这些行的模板来自
   `TextConfig`（`LAVI__TEXT__...`），必填占位符分别是 `{decider}`、`{answer}`、
@@ -168,7 +178,10 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
 `record_id`、`context`（timestamp/pid/三个 nonce）、`options`（全部原候选）、
 `algorithm`、`algorithm_version`、`display_name`、`affirmative_wins`、
 `operator_count` 与 `winner_index`；事件身份、聊天原文与可再生的 `steps` 一律不写入。
-新记录同时填写 `winner_index` 与 `affirmative_wins = (winner_index == 0)`。
+新记录同时填写 `winner_index` 与 `affirmative_wins = (winner_index == 0)`。全程使用
+两种及以上不同算法时另写 `round_algorithms`（逐轮 `AlgorithmUse` 序列）；只使用一种
+算法时该字段为 `None`，因序列化使用 `exclude_none=True` 而不会出现在 JSON 中，标量
+`algorithm`/`algorithm_version`/`display_name` 始终描述首轮算法。
 
 `DecisionRecord` 的校验与兼容规则：
 
@@ -176,8 +189,13 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
 - `context` 必须五个键齐全且 timestamp 带 UTC 零偏移。
 - `winner_index` 为可选字段：缺省（`None`）时仅允许 `len(options) == 2`；非空时要求
   `0 <= winner_index < len(options)` 且 `affirmative_wins == (winner_index == 0)`。
+- `round_algorithms` 为可选字段：缺省（`None`）时使用标量单算法语义；非空时要求至少
+  2 轮、至少包含 2 种不同 `(name, version)` 算法，且首项与标量
+  `algorithm`/`algorithm_version`/`display_name` 一致。
 - 只读属性 `winning_index`：`winner_index` 非空时返回它，否则按旧记录语义返回
-  `0 if affirmative_wins else 1`。旧版两候选记录没有 `winner_index` 字段也能读取与复查。
+  `0 if affirmative_wins else 1`。`used_algorithms` 在 `round_algorithms` 非空时按首次
+  使用顺序去重，否则返回由标量字段构造的单元素元组。旧版两候选记录没有 `winner_index`
+  或 `round_algorithms` 字段也能读取与复查。
 
 - 保存成功后才回复；简洁与详细模式的首条回复都由结果行、`TextConfig.record_id` 与必要
   提示组成。写入失败或 `history_limit=0` 时仍保留答案与 ID，并分别附加“记录未保存”/
@@ -189,20 +207,23 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
   直接查询，不按用户/群/适配器过滤，也不提供列表。历史关闭、记录缺失、文件不可读分别
   使用独立文案。
 - 复查由 `decider_algorithms.ALGORITHMS` 按 `(algorithm, algorithm_version)` 精确定位
-  实现；权重只影响新决策。复算调用
-  `decide(record.options, context=record.context, selector=lambda _context: algorithm, trace=True)`，
-  用历史全部候选与同一原始上下文按相同的派生子上下文规则重放所有轮次，`trace=True` 让
-  有 `explain()` 的算法调用一次 `explain()`；没有 `explain()` 的算法由 `calculate()`
-  计算。
+  实现；权重只影响新决策。单算法记录（`round_algorithms is None`）用固定选择器重放；
+  多算法记录按 `round_algorithms` 逐轮定位实现，并构造按顺序返回记录算法的选择器，复算
+  调用 `decide(record.options, context=record.context, selector=..., trace=True)`，用历史
+  全部候选与同一原始上下文按相同的派生子上下文规则重放所有轮次；`trace=True` 让有
+  `explain()` 的算法调用一次 `explain()`，没有 `explain()` 的算法由 `calculate()` 计算。
+  任一记录的算法版本缺失时返回版本不可用；记录序列中的算法超过可用版本或复算抛错时
+  返回复算失败。
 - 核对条件为 `replay.winner_index == record.winning_index` 且
-  `replay.operator_count == record.operator_count`，同时满足为 `复查一致。`，否则为
-  `复查不一致。`；版本缺失或复算抛错时省略详情块中的复算部分，分别显示版本不可用/复算
-  失败。
+  `replay.operator_count == record.operator_count`（多算法记录还核对逐轮
+  `(name, version)` 序列完全一致），同时满足为 `复查一致。`，否则为 `复查不一致。`；
+  版本缺失或复算抛错时省略详情块中的复算部分，分别显示版本不可用/复算失败。
 - `render_review_summary()` 生成首条复查回复：记录 ID、按 `winning_index` 定位的第 N 项
-  原结果与核对状态。`render_review_details()` 生成详情块：UTC ISO 时间、
-  `显示名（name vN）`、按原序列出的全部候选（任意长度）、原算子数，存在复算时追加
-  `render_detailed()` 块。详情块仅在 OneBot V11 下作为合并转发发送，其他适配器按第二条
-  普通消息发送。
+  原结果与核对状态。`render_review_details()` 生成详情块：UTC ISO 时间、原算法（单算法
+  为 `显示名（name vN）`，多算法按首次使用顺序列出各算法）、按原序列出的全部候选
+  （任意长度）、原算子数，存在复算时追加 `render_detailed()` 块（`decider_label` 为多
+  算法时显示 `N 种算法`）。详情块仅在 OneBot V11 下作为合并转发发送，其他适配器按
+  第二条普通消息发送。
 
 ## 内置算法
 
@@ -258,9 +279,9 @@ capture_context() ──> DecisionContext ──selector──> Algorithm (calle
   Obi 字母/Ifa 奥杜奇偶与 Eyeife 转 Ifa 分支，以及 `trial` 的位域拆分、逐位多数、
   内积奇偶与 13 票阈值；`tests/test_selector.py` 用假算法验证固定/随机/禁用/重名规则、
   `omega` 位映射与 `lambda % N` 选择，避免统计型断言；`tests/test_decision.py` 验证
-  `parse_invocation()` 全部分支、逻辑 A 各分支的轮次/标题/胜方索引、派生上下文与算子
-  累计、`Decision` 校验与异常传播；`tests/test_command.py` 验证命令层的参数分派、算法
-  覆盖、多候选逻辑 A、详细模式与复查（含旧记录兼容）。
+  `parse_invocation()` 全部分支、逻辑 A 各分支的轮次/标题/胜方索引、逐轮选择器与混合
+  算法、派生上下文与算子累计、`Decision` 校验与异常传播；`tests/test_command.py` 验证
+  命令层的参数分派、算法覆盖、多候选逻辑 A、逐轮混合算法摘要与复查（含旧记录兼容）。
 
 ## 新增功能时的落点
 

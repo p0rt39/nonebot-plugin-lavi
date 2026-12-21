@@ -356,6 +356,77 @@ def test_review_details_show_multi_option_candidates_and_rounds() -> None:
     )
 
 
+def test_review_details_show_multiple_algorithms_and_count_header() -> None:
+    from uuid import UUID
+    from datetime import datetime, timezone
+
+    from nonebot_plugin_lavi.render import render_review_details
+    from nonebot_plugin_lavi.protocol import (
+        Decision,
+        AlgorithmUse,
+        DecisionRecord,
+        DecisionContext,
+    )
+
+    context = DecisionContext(
+        timestamp=datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone.utc),
+        pid=10,
+        nonce1=1,
+        nonce2=2,
+        nonce3=3,
+    )
+    runs = (
+        AlgorithmUse(name="alpha", version=1, display_name="甲"),
+        AlgorithmUse(name="beta", version=1, display_name="乙"),
+    )
+    record = DecisionRecord(
+        record_id=UUID("00000000-0000-4000-8000-000000000001"),
+        context=context,
+        options=("红茶", "咖啡", "加奶"),
+        algorithm="alpha",
+        algorithm_version=1,
+        display_name="甲",
+        affirmative_wins=False,
+        operator_count=5,
+        winner_index=1,
+        round_algorithms=runs,
+    )
+    replay = Decision(
+        options=record.options,
+        winner_index=1,
+        algorithm="alpha",
+        algorithm_version=1,
+        display_name="甲",
+        operator_count=5,
+        steps=(
+            "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组",
+            "alpha step",
+            "第 2 次裁决：「红茶」 vs 「咖啡」→ 「咖啡」",
+            "beta step",
+        ),
+        round_algorithms=runs,
+    )
+
+    result = render_review_details(record, replay=replay)
+
+    assert result == (
+        "决策时间：2024-05-06T07:08:09+00:00\n"
+        "原算法：甲（alpha v1）、乙（beta v1）\n"
+        "原候选：1「红茶」 / 2「咖啡」 / 3「加奶」\n"
+        "原算子数量：5\n"
+        "\n"
+        "🔮 决断仪式：「2 种算法」\n"
+        "✨ 决断结果：「咖啡」\n"
+        "\n"
+        "📊 算子数量：5\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组\n"
+        "alpha step\n"
+        "第 2 次裁决：「红茶」 vs 「咖啡」→ 「咖啡」\n"
+        "beta step"
+    )
+
+
 def test_review_summary_accepts_legacy_record_without_winner_index() -> None:
     from uuid import UUID
     from datetime import datetime, timezone

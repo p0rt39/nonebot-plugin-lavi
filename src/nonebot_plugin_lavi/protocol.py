@@ -48,6 +48,48 @@ class DecisionContext(BaseModel):
     nonce3: int = Field(default=0, ge=0, lt=1 << 64)
 
 
+class AlgorithmUse(BaseModel):
+    """Identity of one algorithm chosen for a decider call."""
+
+    name: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    display_name: str = Field(min_length=1)
+
+
+def _unique_algorithm_uses(
+    uses: tuple[AlgorithmUse, ...],
+) -> tuple[AlgorithmUse, ...]:
+    seen: set[tuple[str, int]] = set()
+    unique: list[AlgorithmUse] = []
+    for use in uses:
+        identity = (use.name, use.version)
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(use)
+    return tuple(unique)
+
+
+def _validate_record_algorithms(
+    round_algorithms: tuple[AlgorithmUse, ...] | None,
+    algorithm: str,
+    algorithm_version: int,
+    display_name: str,
+) -> None:
+    if round_algorithms is None:
+        return
+    if len(round_algorithms) < 2:
+        raise ValueError("round_algorithms must contain at least two rounds")
+    if len({(use.name, use.version) for use in round_algorithms}) < 2:
+        raise ValueError("round_algorithms must contain at least two algorithms")
+    first = round_algorithms[0]
+    if (
+        first.name != algorithm
+        or first.version != algorithm_version
+        or first.display_name != display_name
+    ):
+        raise ValueError("primary algorithm fields must match the first round")
+
+
 def _validate_record_winner(
     options: tuple[str, ...],
     winner_index: int | None,
@@ -78,6 +120,13 @@ class DecisionRecord(BaseModel):
     backward compatibility; legacy two-option records without ``winner_index``
     remain readable and expose ``winning_index`` derived from
     ``affirmative_wins``.
+
+    ``round_algorithms`` is absent for single-algorithm decisions (and legacy
+    records) and stores the per-call algorithm sequence when two or more
+    distinct algorithms were used, so review can replay every round without
+    consulting the current random selection strategy. The scalar
+    ``algorithm``/``algorithm_version``/``display_name`` fields always describe
+    the first round.
     """
 
     record_id: UUID4
@@ -89,6 +138,7 @@ class DecisionRecord(BaseModel):
     affirmative_wins: bool
     operator_count: int = Field(ge=0)
     winner_index: int | None = None
+    round_algorithms: tuple[AlgorithmUse, ...] | None = None
 
     @_field_validator("context")
     @classmethod
@@ -117,6 +167,12 @@ class DecisionRecord(BaseModel):
             _validate_record_winner(
                 self.options, self.winner_index, self.affirmative_wins
             )
+            _validate_record_algorithms(
+                self.round_algorithms,
+                self.algorithm,
+                self.algorithm_version,
+                self.display_name,
+            )
             return self
 
     else:  # pragma: no cover - pydantic v1 compatibility
@@ -135,6 +191,22 @@ class DecisionRecord(BaseModel):
                 and isinstance(affirmative_wins, bool)
             ):
                 _validate_record_winner(options, winner_index, affirmative_wins)
+            round_algorithms = values.get("round_algorithms")
+            algorithm = values.get("algorithm")
+            algorithm_version = values.get("algorithm_version")
+            display_name = values.get("display_name")
+            if (
+                isinstance(round_algorithms, tuple)
+                and isinstance(algorithm, str)
+                and isinstance(algorithm_version, int)
+                and isinstance(display_name, str)
+            ):
+                _validate_record_algorithms(
+                    round_algorithms,
+                    algorithm,
+                    algorithm_version,
+                    display_name,
+                )
             return values
 
     @property
@@ -143,6 +215,19 @@ class DecisionRecord(BaseModel):
         if self.winner_index is not None:
             return self.winner_index
         return 0 if self.affirmative_wins else 1
+
+    @property
+    def used_algorithms(self) -> tuple[AlgorithmUse, ...]:
+        """Return distinct algorithms in first-use order."""
+        if self.round_algorithms is None:
+            return (
+                AlgorithmUse(
+                    name=self.algorithm,
+                    version=self.algorithm_version,
+                    display_name=self.display_name,
+                ),
+            )
+        return _unique_algorithm_uses(self.round_algorithms)
 
 
 Calculator: TypeAlias = Callable[[DecisionContext], bool]
@@ -202,11 +287,14 @@ Selector: TypeAlias = Callable[[DecisionContext], Algorithm]
 
 @dataclass(frozen=True, slots=True)
 class Decision:
-    """The answer together with the algorithm and operator count behind it.
+    """The answer together with the algorithms and operator count behind it.
 
     ``options`` keeps every candidate in original display order and
     ``winner_index`` records which one the decider selected, so identical
     candidates stay distinguishable. ``answer`` is the winning text itself.
+    ``round_algorithms`` records the algorithm used by each decider call;
+    scalar ``algorithm``/``algorithm_version``/``display_name`` describe the
+    first round for backward compatibility.
     """
 
     options: tuple[str, ...]
@@ -216,17 +304,47 @@ class Decision:
     display_name: str
     operator_count: int
     steps: tuple[str, ...] = ()
+    round_algorithms: tuple[AlgorithmUse, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.options) < 2:
             raise ValueError("at least two options are required")
         if not 0 <= self.winner_index < len(self.options):
             raise ValueError("winner_index must be within the options range")
+        if self.round_algorithms:
+            first = self.round_algorithms[0]
+            if (
+                first.name != self.algorithm
+                or first.version != self.algorithm_version
+                or first.display_name != self.display_name
+            ):
+                raise ValueError("primary algorithm fields must match the first round")
 
     @property
     def answer(self) -> str:
         """Return the winning option text."""
         return self.options[self.winner_index]
+
+    @property
+    def used_algorithms(self) -> tuple[AlgorithmUse, ...]:
+        """Return distinct algorithms in first-use order."""
+        if not self.round_algorithms:
+            return (
+                AlgorithmUse(
+                    name=self.algorithm,
+                    version=self.algorithm_version,
+                    display_name=self.display_name,
+                ),
+            )
+        return _unique_algorithm_uses(self.round_algorithms)
+
+    @property
+    def decider_label(self) -> str:
+        """Return the display header label; count distinct algorithms if >1."""
+        used = self.used_algorithms
+        if len(used) == 1:
+            return used[0].display_name
+        return f"{len(used)} 种算法"
 
 
 @dataclass(slots=True)

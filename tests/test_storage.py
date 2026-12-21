@@ -378,10 +378,74 @@ async def test_legacy_record_without_winner_index_stays_readable(
     assert loaded is not None
     assert loaded.winner_index is None
     assert loaded.winning_index == 1
+    assert loaded.round_algorithms is None
     assert loaded.options == ("红茶", "咖啡")
     assert loaded.affirmative_wins is False
 
     await store.append(_record(_ID_B, winner_index=0, affirmative_wins=True))
     raw = json.loads(_file(tmp_path).read_text(encoding="utf-8"))
     assert "winner_index" not in raw["records"][0]
+    assert "round_algorithms" not in raw["records"][0]
     assert raw["records"][1]["winner_index"] == 0
+    assert "round_algorithms" not in raw["records"][1]
+
+
+async def test_multi_algorithm_record_roundtrips_round_sequence(tmp_path) -> None:
+    store = _store(tmp_path)
+    record = _record(
+        _ID_A,
+        options=("红茶", "咖啡", "加奶"),
+        algorithm="alpha",
+        display_name="甲",
+        winner_index=2,
+        affirmative_wins=False,
+        round_algorithms=(
+            {"name": "alpha", "version": 1, "display_name": "甲"},
+            {"name": "beta", "version": 1, "display_name": "乙"},
+            {"name": "alpha", "version": 1, "display_name": "甲"},
+        ),
+    )
+
+    await store.append(record)
+
+    loaded = await store.get(_ID_A)
+    assert loaded == record
+    assert loaded is not None
+    assert loaded.round_algorithms is not None
+    assert len(loaded.round_algorithms) == 3
+    assert [use.name for use in loaded.round_algorithms] == ["alpha", "beta", "alpha"]
+    assert [use.name for use in loaded.used_algorithms] == ["alpha", "beta"]
+    raw = json.loads(_file(tmp_path).read_text(encoding="utf-8"))
+    assert raw["records"][0]["round_algorithms"] == [
+        {"name": "alpha", "version": 1, "display_name": "甲"},
+        {"name": "beta", "version": 1, "display_name": "乙"},
+        {"name": "alpha", "version": 1, "display_name": "甲"},
+    ]
+    assert raw["records"][0]["algorithm"] == "alpha"
+
+
+@pytest.mark.parametrize(
+    "round_algorithms",
+    [
+        ({"name": "alpha", "version": 1, "display_name": "甲"},),
+        (
+            {"name": "alpha", "version": 1, "display_name": "甲"},
+            {"name": "alpha", "version": 1, "display_name": "甲"},
+        ),
+        (
+            {"name": "alpha", "version": 1, "display_name": "甲"},
+            {"name": "beta", "version": 1, "display_name": "乙"},
+        ),
+    ],
+)
+def test_record_rejects_invalid_round_algorithm_sequences(
+    round_algorithms: tuple[dict[str, Any], ...],
+) -> None:
+    with pytest.raises(ValidationError):
+        _record(
+            _ID_A,
+            options=("A", "B", "C"),
+            winner_index=1,
+            affirmative_wins=False,
+            round_algorithms=round_algorithms,
+        )

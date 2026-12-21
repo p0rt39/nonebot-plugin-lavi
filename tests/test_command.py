@@ -65,6 +65,7 @@ def _replace(record: "DecisionRecord", **updates: Any) -> "DecisionRecord":
         "affirmative_wins": record.affirmative_wins,
         "operator_count": record.operator_count,
         "winner_index": record.winner_index,
+        "round_algorithms": record.round_algorithms,
     }
     fields.update(updates)
     return DecisionRecord(**fields)
@@ -140,6 +141,48 @@ def _counting_algorithm(result: bool) -> tuple["Algorithm", list["DecisionContex
 def _configured_selector(result: bool) -> "Selector":
     algorithm = _configured_algorithm(result)
     return lambda _: algorithm
+
+
+def _stepped_algorithm(
+    *,
+    name: str,
+    display_name: str,
+    result: bool,
+    operators: int,
+    step: str,
+) -> "Algorithm":
+    from nonebot_plugin_lavi.protocol import (
+        Algorithm,
+        Explanation,
+        derive_algorithm_bits,
+    )
+
+    def derive(context: "DecisionContext") -> None:
+        if operators:
+            derive_algorithm_bits(
+                context,
+                name=name,
+                version=1,
+                stage="probe",
+                count=operators,
+            )
+
+    def calculate(context: "DecisionContext") -> bool:
+        derive(context)
+        return result
+
+    def explain(context: "DecisionContext") -> "Explanation":
+        derive(context)
+        return Explanation(result, (step,))
+
+    return Algorithm(
+        name=name,
+        version=1,
+        weight=1,
+        calculate=calculate,
+        display_name=display_name,
+        explain=explain,
+    )
 
 
 def _unused_selector(_: "DecisionContext") -> NoReturn:
@@ -457,6 +500,167 @@ async def test_detailed_multi_candidate_reply_shows_rounds_and_total(
     assert reply.summary.endswith(f"记录 ID：{_RECORD_ID}")
 
 
+async def test_single_algorithm_multi_round_record_omits_round_algorithms(
+    tmp_path, monkeypatch
+) -> None:
+    import nonebot_plugin_lavi.command as command
+
+    context = _context()
+    monkeypatch.setattr(command, "capture_context", lambda: context)
+    _fixed_record_ids(monkeypatch, _RECORD_ID)
+    store = _store(tmp_path)
+
+    reply = await command.handle_lavi(
+        "红茶 咖啡 加奶",
+        history=store,
+        selector=_configured_selector(True),
+    )
+
+    assert reply.summary == _reply("🔮 决断仪式：「配置」\n✨ 决断结果：「红茶」")
+    record = await store.get(_RECORD_ID)
+    assert record is not None
+    assert record.round_algorithms is None
+    assert len(record.used_algorithms) == 1
+    assert record.used_algorithms[0].name == "configured"
+    raw = json.loads((tmp_path / "history.json").read_text(encoding="utf-8"))
+    assert "round_algorithms" not in raw["records"][0]
+
+
+async def test_mixed_algorithms_per_round_summary_and_review(
+    tmp_path, monkeypatch
+) -> None:
+    import nonebot_plugin_lavi.command as command
+    from nonebot_plugin_lavi.protocol import AlgorithmUse
+
+    context = _context()
+    monkeypatch.setattr(command, "capture_context", lambda: context)
+    _fixed_record_ids(monkeypatch, _RECORD_ID)
+    alpha = _stepped_algorithm(
+        name="alpha",
+        display_name="甲",
+        result=True,
+        operators=2,
+        step="alpha step",
+    )
+    beta = _stepped_algorithm(
+        name="beta",
+        display_name="乙",
+        result=False,
+        operators=3,
+        step="beta step",
+    )
+    algorithms = (alpha, beta)
+    selector_calls: list["DecisionContext"] = []
+
+    def selector(received: "DecisionContext") -> "Algorithm":
+        selector_calls.append(received)
+        return algorithms[len(selector_calls) - 1]
+
+    store = _store(tmp_path)
+    reply = await command.handle_lavi(
+        "红茶 咖啡 加奶",
+        history=store,
+        selector=selector,
+        detailed=True,
+    )
+
+    assert selector_calls[0] is context
+    assert len(selector_calls) == 2
+    assert reply.summary == _reply("🔮 决断仪式：「2 种算法」\n✨ 决断结果：「咖啡」")
+    assert "甲" not in reply.summary
+    assert "乙" not in reply.summary
+    assert reply.details == (
+        "📊 算子数量：5\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组\n"
+        "alpha step\n"
+        "第 2 次裁决：「红茶」 vs 「咖啡」→ 「咖啡」\n"
+        "beta step"
+    )
+    record = await store.get(_RECORD_ID)
+    assert record is not None
+    expected_runs = (
+        AlgorithmUse(name="alpha", version=1, display_name="甲"),
+        AlgorithmUse(name="beta", version=1, display_name="乙"),
+    )
+    assert record.round_algorithms == expected_runs
+    assert record.used_algorithms == expected_runs
+    assert record.algorithm == "alpha"
+    assert record.algorithm_version == 1
+    assert record.display_name == "甲"
+    assert record.operator_count == 5
+    assert record.winner_index == 1
+    raw = json.loads((tmp_path / "history.json").read_text(encoding="utf-8"))
+    assert raw["records"][0]["round_algorithms"] == [
+        {"name": "alpha", "version": 1, "display_name": "甲"},
+        {"name": "beta", "version": 1, "display_name": "乙"},
+    ]
+    assert raw["records"][0]["algorithm"] == "alpha"
+    assert raw["records"][0]["display_name"] == "甲"
+
+    monkeypatch.setattr(command, "ALGORITHMS", (alpha, beta))
+    review = await command.handle_review(str(_RECORD_ID), history=store)
+
+    assert review.summary == (
+        f"记录 ID：{_RECORD_ID}\n原结果：第 2 项「咖啡」\n复查一致。"
+    )
+    assert review.details is not None
+    assert "原算法：甲（alpha v1）、乙（beta v1）" in review.details
+    assert "🔮 决断仪式：「2 种算法」" in review.details
+    assert "✨ 决断结果：「咖啡」" in review.details
+    assert "📊 算子数量：5" in review.details
+    assert "alpha step" in review.details
+    assert "beta step" in review.details
+
+
+async def test_review_detects_round_algorithm_sequence_mismatch(
+    tmp_path, monkeypatch
+) -> None:
+    import nonebot_plugin_lavi.command as command
+    from nonebot_plugin_lavi.protocol import AlgorithmUse, DecisionRecord
+
+    alpha = _stepped_algorithm(
+        name="alpha",
+        display_name="甲",
+        result=True,
+        operators=2,
+        step="alpha step",
+    )
+    beta = _stepped_algorithm(
+        name="beta",
+        display_name="乙",
+        result=False,
+        operators=3,
+        step="beta step",
+    )
+    record = DecisionRecord(
+        record_id=_RECORD_ID,
+        context=_context(),
+        options=("红茶", "咖啡", "加奶"),
+        algorithm="alpha",
+        algorithm_version=1,
+        display_name="甲",
+        affirmative_wins=False,
+        operator_count=5,
+        winner_index=1,
+        round_algorithms=(
+            AlgorithmUse(name="alpha", version=1, display_name="甲"),
+            AlgorithmUse(name="beta", version=1, display_name="乙"),
+            AlgorithmUse(name="alpha", version=1, display_name="甲"),
+        ),
+    )
+    store = _store(tmp_path)
+    await store.append(record)
+    monkeypatch.setattr(command, "ALGORITHMS", (alpha, beta))
+
+    reply = await command.handle_review(str(_RECORD_ID), history=store)
+
+    assert reply.summary == (
+        f"记录 ID：{_RECORD_ID}\n原结果：第 2 项「咖啡」\n复查不一致。"
+    )
+    assert reply.summary.endswith("复查不一致。")
+
+
 async def test_custom_text_and_reply_words_are_used(tmp_path, monkeypatch) -> None:
     import nonebot_plugin_lavi.command as command
     from nonebot_plugin_lavi.config import TextConfig
@@ -765,6 +969,50 @@ async def test_review_shows_the_original_when_the_version_is_gone(
     assert "原算法：裁判（trial v99）" in reply.details
     assert f"原结果：第 {position} 项「{stale.options[position - 1]}」" in reply.summary
     assert reply.summary.endswith("无法复算：原算法版本不可用。")
+    assert "演算过程" not in reply.details
+
+
+async def test_review_reports_missing_version_for_one_round_algorithm(
+    tmp_path, monkeypatch
+) -> None:
+    import nonebot_plugin_lavi.command as command
+    from nonebot_plugin_lavi.protocol import AlgorithmUse, DecisionRecord
+
+    alpha = _stepped_algorithm(
+        name="alpha",
+        display_name="甲",
+        result=True,
+        operators=0,
+        step="alpha step",
+    )
+    record = DecisionRecord(
+        record_id=_RECORD_ID,
+        context=_context(),
+        options=("红茶", "咖啡", "加奶"),
+        algorithm="alpha",
+        algorithm_version=1,
+        display_name="甲",
+        affirmative_wins=False,
+        operator_count=0,
+        winner_index=1,
+        round_algorithms=(
+            AlgorithmUse(name="alpha", version=1, display_name="甲"),
+            AlgorithmUse(name="beta", version=1, display_name="乙"),
+        ),
+    )
+    store = _store(tmp_path)
+    await store.append(record)
+    monkeypatch.setattr(command, "ALGORITHMS", (alpha,))
+
+    reply = await command.handle_review(str(_RECORD_ID), history=store)
+
+    assert reply.summary == (
+        f"记录 ID：{_RECORD_ID}\n原结果：第 2 项「咖啡」\n无法复算：原算法版本不可用。"
+    )
+    assert reply.details is not None
+    assert "原算法：甲（alpha v1）、乙（beta v1）" in reply.details
+    assert "原候选：1「红茶」 / 2「咖啡」 / 3「加奶」" in reply.details
+    assert "🔮" not in reply.details
     assert "演算过程" not in reply.details
 
 

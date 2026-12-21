@@ -671,18 +671,28 @@ def test_multi_round_calls_use_original_then_derived_contexts() -> None:
         selector=selector,
     )
 
-    assert selector_calls == [context]
-    assert len(decider.calls) == 4
-    assert decider.calls[0] is context
-    for call_index, received in enumerate(decider.calls[1:], start=2):
-        expected = DecisionContext(
-            timestamp=context.timestamp,
-            pid=context.pid,
-            nonce1=derive_seed(context, purpose=f"decision:call:{call_index}:nonce1"),
-            nonce2=derive_seed(context, purpose=f"decision:call:{call_index}:nonce2"),
-            nonce3=derive_seed(context, purpose=f"decision:call:{call_index}:nonce3"),
+    expected_contexts = [context]
+    for call_index in range(2, 5):
+        expected_contexts.append(
+            DecisionContext(
+                timestamp=context.timestamp,
+                pid=context.pid,
+                nonce1=derive_seed(
+                    context, purpose=f"decision:call:{call_index}:nonce1"
+                ),
+                nonce2=derive_seed(
+                    context, purpose=f"decision:call:{call_index}:nonce2"
+                ),
+                nonce3=derive_seed(
+                    context, purpose=f"decision:call:{call_index}:nonce3"
+                ),
+            )
         )
-        assert received == expected
+    assert selector_calls[0] is context
+    assert selector_calls == expected_contexts
+    assert decider.calls[0] is context
+    assert decider.calls == expected_contexts
+    assert len(decider.calls) == 4
     assert (
         len(
             {
@@ -692,7 +702,165 @@ def test_multi_round_calls_use_original_then_derived_contexts() -> None:
         )
         == 4
     )
+    assert len(result.round_algorithms) == 4
+    assert len(result.used_algorithms) == 1
+    assert result.used_algorithms[0].name == "test"
+    assert result.decider_label == "test"
     assert result.operator_count == 0
+
+
+def test_selector_is_called_each_round_with_different_algorithms() -> None:
+    from nonebot_plugin_lavi.decision import decide
+    from nonebot_plugin_lavi.protocol import (
+        AlgorithmUse,
+        DecisionContext,
+        derive_seed,
+    )
+    from nonebot_plugin_lavi.selector import derive_operators
+
+    context = _context()
+    first = _ScriptedDecider(
+        (True,),
+        name="alpha",
+        display_name="甲",
+        operator_counts=(2,),
+        step_lists=(("alpha step",),),
+        with_explain=True,
+    )
+    second = _ScriptedDecider(
+        (False,),
+        name="beta",
+        display_name="乙",
+        operator_counts=(3,),
+        step_lists=(("beta step",),),
+        with_explain=True,
+    )
+    deciders = (first, second)
+    selector_calls: list["DecisionContext"] = []
+
+    def selector(received: "DecisionContext") -> "Algorithm":
+        selector_calls.append(received)
+        derive_operators(received)
+        return deciders[len(selector_calls) - 1].algorithm()
+
+    result = decide(
+        ("A", "B", "C"),
+        context=context,
+        selector=selector,
+        trace=True,
+    )
+
+    expected_second = DecisionContext(
+        timestamp=context.timestamp,
+        pid=context.pid,
+        nonce1=derive_seed(context, purpose="decision:call:2:nonce1"),
+        nonce2=derive_seed(context, purpose="decision:call:2:nonce2"),
+        nonce3=derive_seed(context, purpose="decision:call:2:nonce3"),
+    )
+    assert selector_calls[0] is context
+    assert selector_calls == [context, expected_second]
+    assert first.calls == [context]
+    assert second.calls == [expected_second]
+    expected_runs = (
+        AlgorithmUse(name="alpha", version=1, display_name="甲"),
+        AlgorithmUse(name="beta", version=1, display_name="乙"),
+    )
+    assert result.round_algorithms == expected_runs
+    assert result.used_algorithms == expected_runs
+    assert result.decider_label == "2 种算法"
+    assert result.algorithm == "alpha"
+    assert result.algorithm_version == 1
+    assert result.display_name == "甲"
+    assert result.answer == "B"
+    assert result.winner_index == 1
+    assert result.operator_count == 5
+    assert result.steps == (
+        "第 1 次裁决：前半组「A / B」 vs 后半组「B / C」→ 前半组",
+        "alpha step",
+        "第 2 次裁决：「A」 vs 「B」→ 「B」",
+        "beta step",
+    )
+
+
+def test_random_selector_is_invoked_per_round_and_replays_identically() -> None:
+    from nonebot_plugin_lavi.decision import decide
+    from nonebot_plugin_lavi.protocol import AlgorithmUse
+    from nonebot_plugin_lavi.selector import build_selector
+
+    context = _context()
+    inner = build_selector(name="random")
+    calls: list[tuple["DecisionContext", "Algorithm"]] = []
+
+    def selector(received: "DecisionContext") -> "Algorithm":
+        chosen = inner(received)
+        calls.append((received, chosen))
+        return chosen
+
+    result = decide(
+        ("A", "B", "C", "D", "E"),
+        context=context,
+        selector=selector,
+        trace=True,
+    )
+
+    assert calls[0][0] is context
+    assert len(calls) == len(result.round_algorithms)
+    assert len(calls) >= 3
+    assert result.round_algorithms == tuple(
+        AlgorithmUse(
+            name=chosen.name,
+            version=chosen.version,
+            display_name=chosen.label,
+        )
+        for _, chosen in calls
+    )
+    assert len(result.used_algorithms) == len(
+        {(chosen.name, chosen.version) for _, chosen in calls}
+    )
+
+    replayed = decide(
+        ("A", "B", "C", "D", "E"),
+        context=context,
+        selector=build_selector(name="random"),
+        trace=True,
+    )
+    assert replayed == result
+
+
+def test_later_round_selector_error_propagates() -> None:
+    from nonebot_plugin_lavi.decision import decide
+
+    calls = 0
+
+    def selector(_: "DecisionContext") -> "Algorithm":
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ValueError("second selector failed")
+        return _algorithm(True)
+
+    with pytest.raises(ValueError, match="second selector failed"):
+        decide(("A", "B", "C"), context=_context(), selector=selector)
+
+    assert calls == 2
+
+
+def test_decision_requires_primary_fields_to_match_first_round() -> None:
+    from nonebot_plugin_lavi.protocol import Decision, AlgorithmUse
+
+    with pytest.raises(ValueError, match="first round"):
+        Decision(
+            options=("A", "B", "C"),
+            winner_index=0,
+            algorithm="beta",
+            algorithm_version=1,
+            display_name="乙",
+            operator_count=0,
+            round_algorithms=(
+                AlgorithmUse(name="alpha", version=1, display_name="甲"),
+                AlgorithmUse(name="beta", version=1, display_name="乙"),
+            ),
+        )
 
 
 def test_operator_count_sums_each_decider_call_only() -> None:
@@ -718,6 +886,8 @@ def test_operator_count_sums_each_decider_call_only() -> None:
 
     assert result.operator_count == 14
     assert len(decider.calls) == 4
+    assert len(result.used_algorithms) == 1
+    assert result.decider_label == "test"
 
 
 def test_same_context_replays_identically() -> None:

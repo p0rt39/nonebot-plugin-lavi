@@ -422,6 +422,85 @@ async def test_lavi_multi_candidate_detailed_mode_lists_rounds(
         ctx.should_finished()
 
 
+async def test_lavi_random_can_use_different_algorithms_per_round(
+    app: App, monkeypatch, tmp_path
+):
+    from nonebot.adapters.onebot.v11 import Bot
+    from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
+
+    import nonebot_plugin_lavi as plugin
+    import nonebot_plugin_lavi.command as command_module
+    from nonebot_plugin_lavi.forward import build_node
+
+    _isolated_history(monkeypatch, plugin, tmp_path)
+    _fixed_record_ids(monkeypatch, _FIXED_ID)
+    monkeypatch.setattr(plugin.plugin_config, "detailed", True)
+    alpha = _algorithm(
+        name="alpha",
+        display_name="甲",
+        result=True,
+        operators=2,
+        steps=("alpha step",),
+    )
+    beta = _algorithm(
+        name="beta",
+        display_name="乙",
+        result=False,
+        operators=3,
+        steps=("beta step",),
+    )
+    algorithms = (alpha, beta)
+    calls: list["DecisionContext"] = []
+    selector_names: list[str] = []
+
+    def build_selector(*, name: str):
+        selector_names.append(name)
+
+        def selector(context: "DecisionContext") -> "Algorithm":
+            calls.append(context)
+            return algorithms[len(calls) - 1]
+
+        return selector
+
+    def reject_configured_selector(_context: "DecisionContext") -> "Algorithm":
+        raise AssertionError("configured selector must not be used")
+
+    monkeypatch.setattr(command_module, "build_selector", build_selector)
+    monkeypatch.setattr(
+        plugin,
+        "algorithm_selector",
+        reject_configured_selector,
+    )
+    event = fake_private_message_event_v11(message="/lavi random 红茶 咖啡 加奶")
+    summary = _reply("🔮 决断仪式：「2 种算法」\n✨ 决断结果：「咖啡」")
+    details = (
+        "📊 算子数量：5\n"
+        "📜 演算过程：\n"
+        "第 1 次裁决：前半组「红茶 / 咖啡」 vs 后半组「咖啡 / 加奶」→ 前半组\n"
+        "alpha step\n"
+        "第 2 次裁决：「红茶」 vs 「咖啡」→ 「咖啡」\n"
+        "beta step"
+    )
+
+    async with app.test_matcher(plugin.lavi) as ctx:
+        adapter = nonebot.get_adapter(OnebotV11Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter, self_id="10000")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(event, summary, result=None, bot=bot)
+        ctx.should_call_api(
+            "send_private_forward_msg",
+            {
+                "user_id": event.user_id,
+                "messages": [build_node(details, user_id=10000, nickname="LaVI")],
+            },
+            result=None,
+        )
+        ctx.should_finished()
+
+    assert selector_names == ["random"]
+    assert len(calls) == 2
+
+
 async def test_lavi_uses_configured_text(app: App, monkeypatch, tmp_path):
     from nonebot.adapters.onebot.v11 import Bot
     from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
